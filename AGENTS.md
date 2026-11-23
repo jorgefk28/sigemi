@@ -5,7 +5,7 @@ documentation repository.
 
 ## External sources of truth (read-only)
 
-Root: `C:\Users\Jorge Kluka\Documents\Facultad\TF 2026\Docs`
+Root: `/home/jorgekluka/Documentos/Facultad/TF/Sigemi/Docs`
 
 | Order | File | Answers | Loses against |
 |---|---|---|---|
@@ -285,7 +285,7 @@ this file carries the rules.
 
 - Short path without spaces. This repository path contains a space and a year, so a
   child path that repeats them produces quoting defects in docker, venv and npm. Use
-  `C:\work\<slug>`, never a subdirectory of this repository.
+  `~/work/<slug>`, never a subdirectory of this repository.
 - One branch per lane, `feat/<feature>-<task>` with an optional slug, for example
   `feat/seg-t3-usuarios`. The task token is mandatory: it is how the lane knows which
   task it owns. The integrator merges with `--no-ff` once the lane's applicable checks
