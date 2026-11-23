@@ -10,6 +10,9 @@ Usage, from ``backend/`` with the project virtualenv:
 
     .\\.venv\\Scripts\\python.exe scripts\\crear_admin.py --correo admin@sigemi.local --contrasena Secreta123
 
+Creates an account with one or more roles from the closed catalog
+(``bioquimico``, ``profesor``, ``administrador``; default ``administrador``).
+
 Idempotent: if the e-mail already exists it only reports it, unless
 ``--reset-contrasena`` is passed, which replaces the stored hash (that is also
 how a forgotten password is recovered). The password rule is the same one the
@@ -52,23 +55,36 @@ def main() -> int:
     parser.add_argument("--nombre", default="Admin")
     parser.add_argument("--apellido", default="SIGEMI")
     parser.add_argument(
+        "--rol",
+        action="append",
+        dest="roles",
+        metavar="CODIGO",
+        default=None,
+        help="codigo de rol del catalogo cerrado; repetible (default: administrador)",
+    )
+    parser.add_argument(
         "--reset-contrasena",
         action="store_true",
         help="replace the stored hash when the user already exists",
     )
     args = parser.parse_args()
 
+    roles_pedidos = args.roles or ["administrador"]
+
     correo = args.correo.strip().lower()
     contrasena = _validar_contrasena(args.contrasena)
 
     with SessionLocal() as db:
-        rol = db.scalar(select(Rol).where(Rol.codigo == "administrador"))
-        if rol is None:
-            print(
-                "No existe el rol 'administrador': corré `alembic upgrade head` primero.",
-                file=sys.stderr,
-            )
-            return 1
+        roles = []
+        for codigo in roles_pedidos:
+            rol = db.scalar(select(Rol).where(Rol.codigo == codigo))
+            if rol is None:
+                print(
+                    f"No existe el rol '{codigo}': corré `alembic upgrade head` primero.",
+                    file=sys.stderr,
+                )
+                return 1
+            roles.append(rol)
 
         usuario = db.scalar(select(Usuario).where(Usuario.correo_electronico == correo))
 
@@ -84,9 +100,12 @@ def main() -> int:
             )
             db.add(usuario)
             db.flush()
-            db.add(UsuarioRol(id=uuid.uuid4(), usuario_id=usuario.id, rol_id=rol.id))
+            for rol in roles:
+                db.add(
+                    UsuarioRol(id=uuid.uuid4(), usuario_id=usuario.id, rol_id=rol.id)
+                )
             db.commit()
-            print(f"Administrador creado: {correo}")
+            print(f"Usuario creado: {correo} ({', '.join(r.codigo for r in roles)})")
             return 0
 
         if not args.reset_contrasena:
@@ -99,13 +118,17 @@ def main() -> int:
         usuario.estado = "activo"
         usuario.intentos_fallidos = 0
         usuario.bloqueado_hasta = None
-        ya_tiene_rol = db.scalar(
-            select(UsuarioRol).where(
-                UsuarioRol.usuario_id == usuario.id, UsuarioRol.rol_id == rol.id
+        ya_tienen = {
+            usuario_rol.rol_id
+            for usuario_rol in db.scalars(
+                select(UsuarioRol).where(UsuarioRol.usuario_id == usuario.id)
             )
-        )
-        if ya_tiene_rol is None:
-            db.add(UsuarioRol(id=uuid.uuid4(), usuario_id=usuario.id, rol_id=rol.id))
+        }
+        for rol in roles:
+            if rol.id not in ya_tienen:
+                db.add(
+                    UsuarioRol(id=uuid.uuid4(), usuario_id=usuario.id, rol_id=rol.id)
+                )
         db.commit()
         print(f"Contraseña restablecida y cuenta reactivada: {correo}")
         return 0

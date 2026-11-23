@@ -72,6 +72,31 @@ npm run dev
 - Vite hace proxy de `/api` a `http://localhost:8000`, así que no hay que configurar CORS ni
   una URL absoluta. Para apuntar a otra API: `VITE_API_BASE_URL=http://host:puerto/api/v1`.
 
+### Credenciales de acceso
+
+Cuentas de desarrollo cargadas en la base `sigemi` (misma contraseña para las tres):
+
+| Correo | Contraseña | Rol |
+|---|---|---|
+| `admin@sigemi.local` | `Secreta123` | `administrador` (acumula todos los privilegios) |
+| `bioquimico@sigemi.local` | `Secreta123` | `bioquimico` |
+| `profesor@sigemi.local` | `Secreta123` | `profesor` |
+
+Iniciás sesión en `http://localhost:5173` con cualquiera de ellas. Si la base fue
+recreada, volvé a crearlas con `scripts/crear_admin.py` (acepta `--rol` repetible):
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe scripts\crear_admin.py --correo admin@sigemi.local --contrasena Secreta123
+.\.venv\Scripts\python.exe scripts\crear_admin.py --correo bioquimico@sigemi.local --contrasena Secreta123 --nombre Bioquimico --rol bioquimico
+.\.venv\Scripts\python.exe scripts\crear_admin.py --correo profesor@sigemi.local --contrasena Secreta123 --nombre Profesor --rol profesor
+```
+
+No hay credenciales sembradas por migraciones (`AGENTS.md` lo prohíbe) ni autorregistro.
+Si olvidaste una contraseña, usá `--reset-contrasena`; para más cuentas con otros roles,
+iniciá sesión como administrador y usá `POST /api/v1/usuarios` desde la pantalla
+Usuarios y Roles.
+
 ### 4. Primer acceso
 
 **No hay autorregistro** y `POST /usuarios` exige un administrador ya autenticado, así que una
