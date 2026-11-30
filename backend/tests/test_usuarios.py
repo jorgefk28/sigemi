@@ -46,6 +46,16 @@ def _auditorias_of(db: Session, entidad_id) -> list[Auditoria]:
     return db.query(Auditoria).filter_by(entidad_id=entidad_id).all()
 
 
+def _usuarios_baseline(db: Session) -> int:
+    """Users visible before the test acts.
+
+    Assertions compare deltas against this baseline instead of absolute
+    totals, so the suite stays green on a development database that already
+    holds the seeded accounts documented in the README.
+    """
+    return db.query(Usuario).count()
+
+
 # ---------------------------------------------------------------------------
 # Authorization: the whole module is administrador-only
 # ---------------------------------------------------------------------------
@@ -123,6 +133,7 @@ def test_create_user_persists_hashed_account(
 def test_create_duplicate_email_is_rejected_with_field(
     client: TestClient, db: Session, usuario_factory
 ):
+    antes = _usuarios_baseline(db)
     token, _ = _admin_token(client, usuario_factory)
     usuario_factory(correo="ana@sigemi.test", roles=("profesor",))
 
@@ -143,12 +154,13 @@ def test_create_duplicate_email_is_rejected_with_field(
         "detail": "Ya existe un usuario con ese correo electrónico",
         "campo": "correo_electronico",
     }
-    assert db.query(Usuario).count() == 2
+    assert db.query(Usuario).count() == antes + 2
 
 
 def test_create_unknown_role_is_rejected_with_field(
     client: TestClient, db: Session, usuario_factory
 ):
+    antes = _usuarios_baseline(db)
     token, _ = _admin_token(client, usuario_factory)
 
     response = client.post(
@@ -168,7 +180,7 @@ def test_create_unknown_role_is_rejected_with_field(
         "detail": "El rol indicado no existe en el catálogo",
         "campo": "roles",
     }
-    assert db.query(Usuario).count() == 1
+    assert db.query(Usuario).count() == antes + 1
 
 
 @pytest.mark.parametrize(
@@ -183,6 +195,7 @@ def test_create_unknown_role_is_rejected_with_field(
 def test_create_weak_password_is_rejected_with_field(
     client: TestClient, db: Session, usuario_factory, contrasena: str
 ):
+    antes = _usuarios_baseline(db)
     token, _ = _admin_token(client, usuario_factory)
 
     response = client.post(
@@ -201,7 +214,7 @@ def test_create_weak_password_is_rejected_with_field(
     cuerpo = response.json()
     assert cuerpo["campo"] == "contrasena"
     assert cuerpo["detail"].startswith("La contraseña")
-    assert db.query(Usuario).count() == 1
+    assert db.query(Usuario).count() == antes + 1
 
 
 def test_create_accepts_a_password_of_exactly_72_bytes(
@@ -230,7 +243,10 @@ def test_create_accepts_a_password_of_exactly_72_bytes(
 # ---------------------------------------------------------------------------
 
 
-def test_list_returns_pagination_envelope(client: TestClient, usuario_factory):
+def test_list_returns_pagination_envelope(
+    client: TestClient, db: Session, usuario_factory
+):
+    antes = _usuarios_baseline(db)
     token, _ = _admin_token(client, usuario_factory)
     usuario_factory(correo="beto@sigemi.test", roles=("bioquimico",))
 
@@ -238,11 +254,12 @@ def test_list_returns_pagination_envelope(client: TestClient, usuario_factory):
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == 2
+    assert payload["total"] == antes + 2
     assert payload["limit"] == 20
     assert payload["offset"] == 0
-    assert len(payload["items"]) == 2
-    assert payload["items"][0]["apellido"] <= payload["items"][1]["apellido"]
+    assert len(payload["items"]) == min(payload["total"], payload["limit"])
+    apellidos = [item["apellido"] for item in payload["items"]]
+    assert apellidos == sorted(apellidos)
     assert "contrasena_hash" not in payload["items"][0]
 
 
@@ -262,6 +279,9 @@ def test_list_filters_by_estado(client: TestClient, usuario_factory):
 
 def test_list_filters_by_rol(client: TestClient, usuario_factory):
     token, _ = _admin_token(client, usuario_factory)
+    antes = client.get(
+        USUARIOS_URL, params={"rol": "bioquimico"}, headers=_headers(token)
+    ).json()["total"]
     usuario_factory(correo="beto@sigemi.test", roles=("bioquimico", "profesor"))
     usuario_factory(correo="carla@sigemi.test", roles=("profesor",))
 
@@ -271,8 +291,10 @@ def test_list_filters_by_rol(client: TestClient, usuario_factory):
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == 1
-    assert payload["items"][0]["correo_electronico"] == "beto@sigemi.test"
+    assert payload["total"] == antes + 1
+    correos = [item["correo_electronico"] for item in payload["items"]]
+    assert "beto@sigemi.test" in correos
+    assert "carla@sigemi.test" not in correos
 
 
 def test_list_filters_by_correo_electronico(client: TestClient, usuario_factory):
@@ -729,6 +751,7 @@ def test_create_invalid_email_format_is_rejected_with_field(
     client: TestClient, db: Session, usuario_factory
 ):
     """The e-mail shape is business validation: 400 + campo, never a ``422``."""
+    antes = _usuarios_baseline(db)
     token, _ = _admin_token(client, usuario_factory)
 
     response = client.post(
@@ -748,7 +771,7 @@ def test_create_invalid_email_format_is_rejected_with_field(
         "detail": "El correo electrónico no tiene un formato válido",
         "campo": "correo_electronico",
     }
-    assert db.query(Usuario).count() == 1
+    assert db.query(Usuario).count() == antes + 1
 
 
 def test_update_invalid_email_format_is_rejected_with_field(
@@ -779,6 +802,7 @@ def test_create_email_race_is_translated_to_400(
     """An INSERT colliding with the unique index answers 400, never a 500."""
     import app.api.v1.usuarios as usuarios_module
 
+    antes = _usuarios_baseline(db)
     token, _ = _admin_token(client, usuario_factory)
 
     # Skip the pre-check to reopen the TOCTOU window: the SELECT says "free"
@@ -808,8 +832,9 @@ def test_create_email_race_is_translated_to_400(
         "detail": "Ya existe un usuario con ese correo electrónico",
         "campo": "correo_electronico",
     }
-    # Admin plus the seeded row remain; the raced insert left nothing behind.
-    assert db.query(Usuario).count() == 2
+    # The admin plus the committed test row remain; the raced insert left
+    # nothing behind, whatever accounts the development database already had.
+    assert db.query(Usuario).count() == antes + 2
 
 
 def test_replace_roles_race_is_translated_to_400(

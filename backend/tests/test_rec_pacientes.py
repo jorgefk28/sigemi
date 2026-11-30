@@ -208,9 +208,20 @@ def test_create_and_update_round_trip_sexo(
     assert cambio.json()["sexo"] == "X"
 
 
+def _pacientes_baseline(db: Session) -> int:
+    """Patients visible before the test acts.
+
+    Assertions compare deltas against this baseline instead of absolute
+    totals, so the suite stays green on a development database that already
+    holds real, committed patients.
+    """
+    return db.query(Paciente).count()
+
+
 def test_create_duplicate_dni_is_rejected_with_field(
     client: TestClient, db: Session, usuario_factory
 ):
+    antes = _pacientes_baseline(db)
     token, _ = _rol_token(client, usuario_factory, ("bioquimico",))
     _paciente(db, dni="12345678")
 
@@ -231,12 +242,13 @@ def test_create_duplicate_dni_is_rejected_with_field(
         "detail": "El paciente ya se encuentra registrado",
         "campo": "dni",
     }
-    assert db.query(Paciente).count() == 1
+    assert db.query(Paciente).count() == antes + 1
 
 
 def test_create_invalid_dni_is_rejected_with_field(
     client: TestClient, db: Session, usuario_factory
 ):
+    antes = _pacientes_baseline(db)
     token, _ = _rol_token(client, usuario_factory, ("bioquimico",))
     base = {
         "nombre": "Ana",
@@ -256,12 +268,13 @@ def test_create_invalid_dni_is_rejected_with_field(
             "detail": "El DNI debe tener 7 u 8 dígitos",
             "campo": "dni",
         }
-    assert db.query(Paciente).count() == 0
+    assert db.query(Paciente).count() == antes
 
 
 def test_create_invalid_telefono_is_rejected_with_field(
     client: TestClient, db: Session, usuario_factory
 ):
+    antes = _pacientes_baseline(db)
     token, _ = _rol_token(client, usuario_factory, ("bioquimico",))
     base = {
         "dni": "12345678",
@@ -281,12 +294,13 @@ def test_create_invalid_telefono_is_rejected_with_field(
         )
         assert response.status_code == 400, (telefono, response.text)
         assert response.json() == {"detail": detalle, "campo": "telefono"}
-    assert db.query(Paciente).count() == 0
+    assert db.query(Paciente).count() == antes
 
 
 def test_create_invalid_correo_is_rejected_with_field(
     client: TestClient, db: Session, usuario_factory
 ):
+    antes = _pacientes_baseline(db)
     token, _ = _rol_token(client, usuario_factory, ("bioquimico",))
 
     response = client.post(
@@ -307,12 +321,13 @@ def test_create_invalid_correo_is_rejected_with_field(
         "detail": "El correo electrónico no tiene un formato válido",
         "campo": "correo_electronico",
     }
-    assert db.query(Paciente).count() == 0
+    assert db.query(Paciente).count() == antes
 
 
 def test_create_future_fecha_nacimiento_is_rejected_with_field(
     client: TestClient, db: Session, usuario_factory
 ):
+    antes = _pacientes_baseline(db)
     token, _ = _rol_token(client, usuario_factory, ("bioquimico",))
     manana = date.today() + timedelta(days=1)
 
@@ -333,12 +348,13 @@ def test_create_future_fecha_nacimiento_is_rejected_with_field(
         "detail": "La fecha de nacimiento no puede ser futura",
         "campo": "fecha_nacimiento",
     }
-    assert db.query(Paciente).count() == 0
+    assert db.query(Paciente).count() == antes
 
 
 def test_create_blank_obligatorio_is_rejected_with_field(
     client: TestClient, db: Session, usuario_factory
 ):
+    antes = _pacientes_baseline(db)
     token, _ = _rol_token(client, usuario_factory, ("bioquimico",))
     base = {
         "dni": "12345678",
@@ -359,7 +375,7 @@ def test_create_blank_obligatorio_is_rejected_with_field(
         )
         assert response.status_code == 400, (campo, response.text)
         assert response.json() == {"detail": detalle, "campo": campo}
-    assert db.query(Paciente).count() == 0
+    assert db.query(Paciente).count() == antes
 
 
 # ---------------------------------------------------------------------------
@@ -378,11 +394,18 @@ def test_list_returns_pagination_envelope(
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == 2
+    assert payload["total"] == _pacientes_baseline(db)
     assert payload["limit"] == 20
     assert payload["offset"] == 0
-    assert [item["apellido"] for item in payload["items"]] == ["Alvarez", "Gonzalez"]
-    assert payload["items"][0]["sexo"] is None
+    assert len(payload["items"]) == min(payload["total"], payload["limit"])
+    apellidos = [item["apellido"] for item in payload["items"]]
+    assert apellidos == sorted(apellidos)
+    assert {"Alvarez", "Gonzalez"} <= set(apellidos)
+    assert all(
+        item["sexo"] is None
+        for item in payload["items"]
+        if item["apellido"] in ("Alvarez", "Gonzalez")
+    )
 
 
 def test_list_filters_by_estado(client: TestClient, db: Session, usuario_factory):
@@ -420,7 +443,7 @@ def test_list_filters_by_dni_with_separators(
 ):
     token, _ = _rol_token(client, usuario_factory, ("bioquimico",))
     encontrado = _paciente(db, dni="30123456")
-    _paciente(db, dni="22222222")
+    otro = _paciente(db, dni="22222222")
 
     response = client.get(
         PACIENTES_URL, params={"dni": "30.123.456"}, headers=_headers(token)
@@ -428,8 +451,9 @@ def test_list_filters_by_dni_with_separators(
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == 1
-    assert payload["items"][0]["id"] == str(encontrado.id)
+    ids = [item["id"] for item in payload["items"]]
+    assert str(encontrado.id) in ids
+    assert str(otro.id) not in ids
 
 
 def test_list_searches_by_q_partial(client: TestClient, db: Session, usuario_factory):
