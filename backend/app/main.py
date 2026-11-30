@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.v1.router import api_router
 from app.core.config import settings
+
+
+async def _method_not_allowed(request: Request, exc: Exception) -> JSONResponse:
+    """Translate router-level 405s into the Spanish response contract.
+
+    Every ``4xx``/``5xx`` body is ``{"detail": "<mensaje en español>"}``;
+    the framework default ships an English string, so it is overridden here.
+    The ``Allow`` header, when the router provides one, is preserved.
+    """
+    return JSONResponse(
+        {"detail": "Método no permitido"},
+        status_code=405,
+        headers=getattr(exc, "headers", None),
+    )
 
 
 def create_app() -> FastAPI:
@@ -26,6 +41,8 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    application.add_exception_handler(405, _method_not_allowed)
 
     application.include_router(api_router, prefix=settings.api_v1_prefix)
 

@@ -14,3 +14,12 @@ def test_health_endpoint() -> None:
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["app"] == "SIGEMI"
+
+
+def test_method_mismatch_answers_spanish_detail() -> None:
+    """Every 4xx body is Spanish user-facing copy, including router-level 405s."""
+    client = TestClient(app)
+    response = client.post("/health")
+
+    assert response.status_code == 405
+    assert response.json() == {"detail": "Método no permitido"}

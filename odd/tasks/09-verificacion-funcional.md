@@ -57,8 +57,9 @@ resultados-abm.md` con la tabla operación-a-operación y todo hallazgo con evid
 | T1b | S1 | inline | hecho | RED: 7 fallos de `test_rec_pacientes.py` con BD poblada (totales absolutos + colisión de DNI 30123456) → GREEN: exit 0, ruff OK |
 | T1c | S1 | inline | hecho | RED: 4 fallos de filtros (catálogos/indicaciones/pacientes q+estado) cuando la población creó datos que matchean → GREEN: asertos por membresía, exit 0, ruff OK |
 | T1d | S1 | inline | pendiente | `test_diag_analisis.py` líneas 473-482 tienen 3 asertos absolutos frágiles pero el archivo está en edición sin commit por la lane de feature 08; fix pendiente de aterrizar cuando esa lane termine |
-| T2 | S2 | delegado (gentle-ai-worker, `opencode-go/deepseek-v4.1-flash`, pedido explícito del owner) | en curso | script y log en `/tmp/opencode/sigemi-e2e/`; steer enviado: DNIs 32-39M |
-| T3 | S1 | inline | en curso | suite completa autoritativa en worktree aislado `~/work/sigemi-verif` (WIP feature 08 contamina el árbol primario) |
+| T1e | S1 | inline | hecho | RED: 405 `{"detail":"Method Not Allowed"}` en inglés (hallazgo del worker E2E) → GREEN: handler en `app/main.py`, test en `test_health.py`, exit 0, ruff OK |
+| T2 | S2 | delegado (gentle-ai-worker, `opencode-go/deepseek-v4.1-flash`, pedido explícito del owner) | hecho | 97 llamadas, 88 OK / 9 fallas reales evidenciadas; BD poblada permanente; informe `/tmp/opencode/sigemi-e2e/resultados-abm.md` |
+| T3 | S1 | inline | en curso | suite completa autoritativa en worktree aislado `~/work/sigemi-verif` contra la BD ya poblada (WIP feature 08 contamina el árbol primario) |
 | T4 | S4 | inline | pendiente | informe final |
 
 ## Log
@@ -81,3 +82,26 @@ resultados-abm.md` con la tabla operación-a-operación y todo hallazgo con evid
     No se restauró `PortalApp.test.tsx` para no chocar con el worker activo; copia preservada en
     `/tmp/opencode/sigemi-feature08-wip/`. Superficies de la feature 08 declaradas
     innegociables para esta lane.
+- **L2 — Resultado del ejercicio ABM** (2026-11-30, worker deepseek-v4.1-flash):
+  97 llamadas por HTTP contra la API viva (:8001) y la BD real; 88 OK, 9 fallas reales.
+  Poblado permanente: 6 tipos de análisis, 4 tipos de muestra, 12 pacientes activos es-AR + 1
+  de baja, 6 indicaciones (1 baja), 2 usuarios nuevos; cuentas @sigemi.local intactas.
+  Frontend commiteado verificado en worktree: 21/21 tests, `tsc --noEmit` + `vite build`,
+  lint — todo verde.
+  Hallazgos (evidencia completa en `/tmp/opencode/sigemi-e2e/resultados-abm.md`):
+  1. **[Bloqueante, decisión del owner — hueco A-03]** Ningún usuario tiene perfil
+     `profesional` y no existe ruta de API para crearlo → toda la cadena clínica
+     (fichas → muestras → análisis → máquina de estados) responde
+     `400 {"detail":"El usuario no tiene perfil profesional; pedile al administrador que lo cargue","campo":"profesional"}`.
+     Fichas/muestras/análisis quedaron en 0 en la BD. Requiere decidir cómo se carga la
+     matrícula del bioquímico (pantalla/endpoint respaldado por nivel 1) — no se inventó.
+  2. `POST /lista-espera` → 405 con `{"detail":"Method Not Allowed"}` en inglés, violando el
+     contrato de respuesta → **corregido** (T1e, handler en `app/main.py`).
+  3. El rol `profesor` no habilita nada en la superficie entregada (403 en los 7 módulos;
+     sin uso en `app/api`). Observación para el owner: definir sus privilegios o quitarlo de
+     pantallas que no puede usar.
+  4. Indicaciones médicas son plantillas por tipo de análisis, no documentos por paciente.
+  5. Baja de usuario lógica vía `PATCH estado=inactivo`; no existe `/usuarios/{id}/baja`.
+  6. Sólo existe el reporte `clinico`; `inventario` y `desechos` → 400 por subsistema sin datos.
+  7. Puerto 8000 sigue ocupado por Portainer; la API corre en 8001. Decisión del owner:
+     liberar 8000 o repuntar el proxy del frontend (commit a939096).
