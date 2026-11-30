@@ -59,8 +59,19 @@ resultados-abm.md` con la tabla operación-a-operación y todo hallazgo con evid
 | T1d | S1 | inline | pendiente | `test_diag_analisis.py` líneas 473-482 tienen 3 asertos absolutos frágiles pero el archivo está en edición sin commit por la lane de feature 08; fix pendiente de aterrizar cuando esa lane termine |
 | T1e | S1 | inline | hecho | RED: 405 `{"detail":"Method Not Allowed"}` en inglés (hallazgo del worker E2E) → GREEN: handler en `app/main.py`, test en `test_health.py`, exit 0, ruff OK |
 | T2 | S2 | delegado (gentle-ai-worker, `opencode-go/deepseek-v4.1-flash`, pedido explícito del owner) | hecho | 97 llamadas, 88 OK / 9 fallas reales evidenciadas; BD poblada permanente; informe `/tmp/opencode/sigemi-e2e/resultados-abm.md` |
-| T3 | S1 | inline | en curso | suite completa autoritativa en worktree aislado `~/work/sigemi-verif` contra la BD ya poblada (WIP feature 08 contamina el árbol primario) |
-| T4 | S4 | inline | pendiente | informe final |
+| T3 | S1 | inline | hecho | suite completa autoritativa en `~/work/sigemi-verif` (commit e1d1b27) contra la BD real poblada: 525/525, exit 0 |
+| T4 | S4 | inline | hecho | informe final entregado al owner (cierre de sesión 2026-11-30) |
+
+## Cierre
+
+- **Sistema existente FUNCIONAL contra BD real completa**: suite backend 525/525 verde con la
+  BD `sigemi` poblada permanentemente (catálogos, 12 pacientes, indicaciones, usuarios);
+  frontend commiteado 21/21 + build + lint verde en worktree aislado.
+- **Verificado por HTTP en vivo**: 88/97 operaciones ABM OK con evidencia por llamada
+  (`/tmp/opencode/sigemi-e2e/resultados-abm.md`); las 9 fallas son hallazgos reales, no ruido.
+- **Bloqueante para el owner (hueco A-03)**: sin perfil `profesional` no existe ficha, muestra
+  ni análisis; hace falta decidir (y respaldar con nivel 1) cómo se carga la matrícula.
+- Pendiente de la lane de feature 08: 3 asertos frágiles en `test_diag_analisis.py` (T1d).
 
 ## Log
 
@@ -105,3 +116,16 @@ resultados-abm.md` con la tabla operación-a-operación y todo hallazgo con evid
   6. Sólo existe el reporte `clinico`; `inventario` y `desechos` → 400 por subsistema sin datos.
   7. Puerto 8000 sigue ocupado por Portainer; la API corre en 8001. Decisión del owner:
      liberar 8000 o repuntar el proxy del frontend (commit a939096).
+- **L3 — Cierre** (2026-11-30):
+  - Suite backend autoritativa: 525/525, exit 0, contra la BD real poblada.
+  - Frontend commiteado: 21/21 tests + `tsc --noEmit` + `vite build` + eslint, verde en worktree.
+  - Commits de la feature: `5570094` (deltas usuarios/pacientes), `e585ac2` (membresía filtros),
+    `e1d1b27` (405 español + test), `cb2c753` (cierre doc). Risk del fix 405: none — handler
+    conforme al contrato de respuesta fijado en AGENTS.md, cubierto por test RED→GREEN.
+  - Assess nativo del slice `a939096..HEAD`: riesgo **medium** (executable_change
+    `backend/app/main.py`), `review_due: false` (under_budget); untracked de la lane 08
+    declarados excluidos con inventario canónico. Sin verificador independiente: ningún item
+    de alto riesgo nombrado.
+  - Pendiente para el owner: decisión A-03 (perfil profesional), puerto 8000 vs Portainer,
+    privilegios del rol `profesor`, y T1d (3 asertos frágiles en `test_diag_analisis.py`,
+    archivo en edición por la lane de feature 08).
