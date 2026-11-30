@@ -419,8 +419,9 @@ def test_list_filters_by_estado(client: TestClient, db: Session, usuario_factory
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == 1
-    assert payload["items"][0]["dni"] == "11111111"
+    dnis = [item["dni"] for item in payload["items"]]
+    assert "11111111" in dnis
+    assert "22222222" not in dnis
 
 
 def test_list_filters_by_dni_exact(client: TestClient, db: Session, usuario_factory):
@@ -459,14 +460,15 @@ def test_list_filters_by_dni_with_separators(
 def test_list_searches_by_q_partial(client: TestClient, db: Session, usuario_factory):
     token, _ = _rol_token(client, usuario_factory, ("bioquimico",))
     encontrado = _paciente(db, dni="11111111", apellido="Gonzalez")
-    _paciente(db, dni="22222222", apellido="Alvarez")
+    otro = _paciente(db, dni="22222222", apellido="Alvarez")
 
     response = client.get(PACIENTES_URL, params={"q": "gonz"}, headers=_headers(token))
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == 1
-    assert payload["items"][0]["id"] == str(encontrado.id)
+    ids = [item["id"] for item in payload["items"]]
+    assert str(encontrado.id) in ids
+    assert str(otro.id) not in ids
 
 
 def test_list_clamps_limit_to_100(client: TestClient, db: Session, usuario_factory):

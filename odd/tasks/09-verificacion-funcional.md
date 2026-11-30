@@ -55,6 +55,8 @@ resultados-abm.md` con la tabla operación-a-operación y todo hallazgo con evid
 |----|----|------|--------|--------------------|
 | T1 | S1 | inline | hecho | RED: 10 fallos vs cuentas sembradas → GREEN: `pytest tests/test_usuarios.py -q` 38/38, ruff OK |
 | T1b | S1 | inline | hecho | RED: 7 fallos de `test_rec_pacientes.py` con BD poblada (totales absolutos + colisión de DNI 30123456) → GREEN: exit 0, ruff OK |
+| T1c | S1 | inline | hecho | RED: 4 fallos de filtros (catálogos/indicaciones/pacientes q+estado) cuando la población creó datos que matchean → GREEN: asertos por membresía, exit 0, ruff OK |
+| T1d | S1 | inline | pendiente | `test_diag_analisis.py` líneas 473-482 tienen 3 asertos absolutos frágiles pero el archivo está en edición sin commit por la lane de feature 08; fix pendiente de aterrizar cuando esa lane termine |
 | T2 | S2 | delegado (gentle-ai-worker, `opencode-go/deepseek-v4.1-flash`, pedido explícito del owner) | en curso | script y log en `/tmp/opencode/sigemi-e2e/`; steer enviado: DNIs 32-39M |
 | T3 | S1 | inline | en curso | suite completa autoritativa en worktree aislado `~/work/sigemi-verif` (WIP feature 08 contamina el árbol primario) |
 | T4 | S4 | inline | pendiente | informe final |

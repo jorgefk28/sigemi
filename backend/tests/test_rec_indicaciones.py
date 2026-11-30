@@ -268,7 +268,9 @@ def test_filtros_por_estado_tipo_y_texto(
     porEstado = client.get(
         INDICACIONES_URL, params={"estado": "inactiva"}, headers=headers
     ).json()
-    assert [item["titulo"] for item in porEstado["items"]] == ["Ropa suelta"]
+    inactivas = [item["titulo"] for item in porEstado["items"]]
+    assert "Ropa suelta" in inactivas
+    assert "Ayuno" not in inactivas
 
     porTipo = client.get(
         INDICACIONES_URL, params={"tipo_analisis_id": str(cultivo.id)}, headers=headers
@@ -278,7 +280,9 @@ def test_filtros_por_estado_tipo_y_texto(
     porTexto = client.get(
         INDICACIONES_URL, params={"q": "cremas"}, headers=headers
     ).json()
-    assert [item["titulo"] for item in porTexto["items"]] == ["Ayuno"]
+    porTextoTitulos = [item["titulo"] for item in porTexto["items"]]
+    assert "Ayuno" in porTextoTitulos
+    assert "Ropa suelta" not in porTextoTitulos
 
     invalido = client.get(
         INDICACIONES_URL, params={"estado": "borrada"}, headers=headers

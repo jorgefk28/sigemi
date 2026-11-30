@@ -112,12 +112,16 @@ def test_filtros_por_texto_y_estado(
     headers = _headers(_token(client, bioquimico.correo_electronico))
 
     porTexto = client.get(ANALISIS_URL, params={"q": "cultivo"}, headers=headers).json()
-    assert [item["nombre"] for item in porTexto["items"]] == ["Cultivo de uñas"]
+    nombres = [item["nombre"] for item in porTexto["items"]]
+    assert "Cultivo de uñas" in nombres
+    assert "Directo micologico" not in nombres
 
     porEstado = client.get(
         ANALISIS_URL, params={"estado": "inactivo"}, headers=headers
     ).json()
-    assert [item["nombre"] for item in porEstado["items"]] == ["Directo micologico"]
+    inactivos = [item["nombre"] for item in porEstado["items"]]
+    assert "Directo micologico" in inactivos
+    assert "Cultivo de uñas" not in inactivos
 
     invalido = client.get(ANALISIS_URL, params={"estado": "borrado"}, headers=headers)
     assert invalido.status_code == 400
