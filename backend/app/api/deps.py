@@ -23,7 +23,10 @@ from app.services.access import roles_de_usuario
 
 OAUTH_TOKEN_URL = f"{settings.api_v1_prefix}/auth/login"
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl=OAUTH_TOKEN_URL)
+#: ``auto_error=False`` so a missing token or a non-Bearer scheme reaches
+#: ``get_current_user`` and answers the Spanish ``401`` of the response
+#: contract instead of the framework's English ``"Not authenticated"``.
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=OAUTH_TOKEN_URL, auto_error=False)
 
 
 def _unauthorized() -> HTTPException:
@@ -46,13 +49,16 @@ def client_ip(request: Request) -> str | None:
 
 def get_current_user(
     db: Session = Depends(get_db),
-    token: str = Depends(oauth2_scheme),
+    token: str | None = Depends(oauth2_scheme),
 ) -> Usuario:
     """Decode the bearer token and return the matching active user.
 
     Raises 401 for a missing/invalid token, an invalid ``sub`` UUID, or an
     unknown user; raises 403 for an inactive user.
     """
+    if token is None:
+        raise _unauthorized()
+
     try:
         payload = decode_access_token(token)
     except InvalidTokenError:
