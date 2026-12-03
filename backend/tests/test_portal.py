@@ -21,11 +21,12 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.access import Profesional
+from app.models.audit import Auditoria
 from app.models.catalogs import TipoAnalisis, TipoMuestra
 from app.models.clinical import (
     FichaClinica,
@@ -189,17 +190,33 @@ def _codigo_del_outbox(antes: int) -> str:
 
 def _flujo(client: TestClient, db: Session, usuario_factory) -> dict:
     """A validated analysis plus the code the dev notification carried."""
-    _, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
+    bioquimico, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
         client, db, usuario_factory
     )
     antes = len(_lineas_outbox())
     analisis_id = _validar(client, headers, paciente, tipo_analisis, tipo_muestra)
     return {
         "analisis_id": analisis_id,
+        "validador_id": bioquimico.id,
         "dni": paciente.dni,
         "codigo": _codigo_del_outbox(antes),
         "headers": headers,
     }
+
+
+def _auditorias_del_portal(
+    db: Session, entidad: str, entidad_id: uuid.UUID
+) -> list[Auditoria]:
+    """The immutable portal rows of one entity (the 2.9.3 audit trail)."""
+    return list(
+        db.scalars(
+            select(Auditoria).where(
+                Auditoria.modulo == "portal",
+                Auditoria.entidad_afectada == entidad,
+                Auditoria.entidad_id == entidad_id,
+            )
+        )
+    )
 
 
 @pytest.fixture
@@ -425,6 +442,118 @@ def test_descargar_entrega_el_pdf_y_marca_el_codigo(
     assert reenvio.json() == {
         "detail": "El informe ya fue descargado; no se reenvía el código."
     }
+
+
+def test_la_apertura_de_sesion_deja_registro_de_auditoria(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    redis_falso: _RedisFalso,
+    informes_scratch: Path,
+    modo_dev: None,
+) -> None:
+    flujo = _flujo(client, db, usuario_factory)
+    id_uuid = uuid.UUID(flujo["analisis_id"])
+
+    respuesta = client.post(
+        f"{PORTAL_URL}/validar",
+        json={"dni": flujo["dni"], "codigo": flujo["codigo"]},
+    )
+
+    assert respuesta.status_code == 200, respuesta.text
+    filas = _auditorias_del_portal(db, "analisis_micologico", id_uuid)
+    assert len(filas) == 1
+    fila = filas[0]
+    # Level 1 §2.9.3: immutable record of date, time and IP of the opening.
+    # Level 3 defines ``acceder`` as a successful session start, and the
+    # schema-forced ``usuario_id`` references the validating biochemist, the
+    # owner of the emission chain (the patient is anonymous, ACT-04).
+    assert fila.accion == "acceder"
+    assert fila.usuario_id == flujo["validador_id"]
+    assert fila.fecha_hora is not None
+    assert fila.direccion_ip == "testclient"
+
+
+def test_el_intento_fallido_deja_registro_de_auditoria(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    redis_falso: _RedisFalso,
+    informes_scratch: Path,
+    modo_dev: None,
+) -> None:
+    flujo = _flujo(client, db, usuario_factory)
+    id_uuid = uuid.UUID(flujo["analisis_id"])
+
+    # A right DNI with a wrong code: today only the Redis counter moves.
+    equivocado = client.post(
+        f"{PORTAL_URL}/validar", json={"dni": flujo["dni"], "codigo": "ZZZZ9999"}
+    )
+    assert equivocado.status_code == 403, equivocado.text
+
+    filas = _auditorias_del_portal(db, "analisis_micologico", id_uuid)
+    assert len(filas) == 1
+    fila = filas[0]
+    # The closed action catalog has no failed-attempt label; ``consultar`` is
+    # the least misleading one: it never claims an entry (``acceder``) nor a
+    # block that did not happen (``bloquear``).
+    assert fila.accion == "consultar"
+    assert fila.usuario_id == flujo["validador_id"]
+    assert fila.fecha_hora is not None
+    assert fila.direccion_ip == "testclient"
+
+    # A DNI matching nothing reveals nothing and audits nothing (S4).
+    desconocido = client.post(
+        f"{PORTAL_URL}/validar", json={"dni": "30999000", "codigo": "ZZZZ9999"}
+    )
+    assert desconocido.status_code == 403, desconocido.text
+    total = db.scalar(
+        select(func.count())
+        .select_from(Auditoria)
+        .where(
+            Auditoria.modulo == "portal",
+            Auditoria.entidad_afectada == "analisis_micologico",
+            Auditoria.entidad_id == id_uuid,
+        )
+    )
+    assert total == 1
+
+
+def test_la_descarga_del_informe_deja_registro_de_auditoria(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    redis_falso: _RedisFalso,
+    informes_scratch: Path,
+    modo_dev: None,
+) -> None:
+    flujo = _flujo(client, db, usuario_factory)
+    id_uuid = uuid.UUID(flujo["analisis_id"])
+    informe = db.scalar(
+        select(InformeResultados).where(InformeResultados.analisis_id == id_uuid)
+    )
+    assert informe is not None
+
+    # A session that never opened leaves no delivery trace.
+    sesion_invalida = client.get(f"{PORTAL_URL}/informe/no-es-un-token")
+    assert sesion_invalida.status_code == 403, sesion_invalida.text
+    assert _auditorias_del_portal(db, "InformeResultados", informe.id) == []
+
+    token = client.post(
+        f"{PORTAL_URL}/validar",
+        json={"dni": flujo["dni"], "codigo": flujo["codigo"]},
+    ).json()["token"]
+    descarga = client.get(f"{PORTAL_URL}/informe/{token}")
+
+    assert descarga.status_code == 200, descarga.text
+    filas = _auditorias_del_portal(db, "InformeResultados", informe.id)
+    assert len(filas) == 1
+    fila = filas[0]
+    # The critical legal event of §2.9.3: date, time and IP of the delivery.
+    assert fila.accion == "consultar"
+    assert fila.usuario_id == flujo["validador_id"]
+    assert fila.fecha_hora is not None
+    assert fila.direccion_ip == "testclient"
 
 
 def test_token_de_descarga_invalido_responde_403(
