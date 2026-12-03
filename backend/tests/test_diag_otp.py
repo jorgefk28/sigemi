@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.db.base import utcnow
 from app.models.access import Profesional
-from app.models.audit import Auditoria
+from app.models.audit import Auditoria, CambioAuditoria
 from app.models.catalogs import TipoAnalisis, TipoMuestra
 from app.models.clinical import (
     FichaClinica,
@@ -39,8 +39,12 @@ from app.models.clinical import (
     Paciente,
 )
 from app.services.notificaciones import ruta_outbox
-from app.services.otp import otp_vigente
+from app.services.otp import emitir_otp, otp_vigente
+from app.tasks.notificaciones import enviar_notificacion
 from app.tasks.otp import expire_stale_tokens
+
+#: La tarea real, capturada antes de que un test la reemplace en el módulo.
+_TAREA_REAL = enviar_notificacion
 
 LOGIN_URL = f"{settings.api_v1_prefix}/auth/login"
 MUESTRAS_URL = f"{settings.api_v1_prefix}/muestras"
@@ -156,6 +160,29 @@ def _lineas_outbox() -> list[str]:
     if not ruta.exists():
         return []
     return ruta.read_text(encoding="utf-8").splitlines()
+
+
+class _TareaFalsa:
+    """Captures the retry enqueue instead of reaching the broker."""
+
+    def __init__(self) -> None:
+        self.llamadas: list[tuple[str, str]] = []
+
+    def delay(self, *args, **kwargs) -> None:
+        self.llamadas.append(args)
+
+
+def _correr_reintento(
+    analisis_id: str, otp_id: str, db: Session, *, retries: int = 0
+) -> None:
+    """Drive the retry task in-process against the rolled-back session."""
+    from app.tasks.notificaciones import enviar_notificacion
+
+    enviar_notificacion.push_request(retries=retries)
+    try:
+        enviar_notificacion.run(analisis_id, otp_id, db=db)
+    finally:
+        enviar_notificacion.pop_request()
 
 
 @pytest.fixture
@@ -362,13 +389,6 @@ def test_expire_stale_tokens_rota_solo_los_vencidos_sin_descargar(
     otp_c.usado = True
     otp_c.fecha_uso = ahora - timedelta(minutes=30)
 
-    class _TareaFalsa:
-        def __init__(self) -> None:
-            self.llamadas: list[tuple[str, str]] = []
-
-        def delay(self, *args, **kwargs) -> None:
-            self.llamadas.append(args)
-
     tarea = _TareaFalsa()
     monkeypatch.setattr("app.tasks.otp.enviar_notificacion", tarea)
 
@@ -377,8 +397,6 @@ def test_expire_stale_tokens_rota_solo_los_vencidos_sin_descargar(
     assert rotados == 1
     assert len(tarea.llamadas) == 1
     assert tarea.llamadas[0][0] == ids[0]
-    codigo = tarea.llamadas[0][1]
-    assert re.fullmatch(r"[A-Z2-9]{8}", codigo)
 
     filas_a = list(
         db.scalars(
@@ -387,7 +405,8 @@ def test_expire_stale_tokens_rota_solo_los_vencidos_sin_descargar(
     )
     assert len(filas_a) == 2
     nuevo_a = filas_a[-1]
-    assert nuevo_a.codigo == hashlib.sha256(codigo.encode()).hexdigest()
+    # C1: la rotación encola la fila OTP renovada, nunca el código en claro.
+    assert tarea.llamadas[0][1] == str(nuevo_a.id)
     assert otp_vigente(db, a_uuid, ahora) is not None
 
     filas_b = list(db.scalars(select(Otp).where(Otp.analisis_id == b_uuid)))
@@ -416,3 +435,194 @@ def test_el_beat_programa_la_rotacion_de_otp() -> None:
 
     reintentos = celery_app.tasks["app.tasks.notificaciones.enviar_notificacion"]
     assert reintentos.max_retries == 5
+
+
+def test_el_reintento_se_encola_con_el_id_del_otp(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    informes_scratch: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C1: los argumentos del reintento llevan la fila OTP, no el código.
+
+    El texto claro del código no debe viajar por el broker: el reintento
+    identifica análisis + fila OTP, y la tarea vuelve a verificar esa
+    fila contra el token vigente antes de entregar algo.
+    """
+    _, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
+        client, db, usuario_factory
+    )
+
+    def _reventar(*args, **kwargs) -> None:
+        raise RuntimeError("WhatsApp no responde")
+
+    monkeypatch.setattr("app.api.v1.analisis.enviar_whatsapp", _reventar)
+    tarea = _TareaFalsa()
+    monkeypatch.setattr("app.tasks.notificaciones.enviar_notificacion", tarea)
+
+    analisis_id = _validar(client, headers, paciente, tipo_analisis, tipo_muestra)
+
+    fila_otp = db.scalar(select(Otp).where(Otp.analisis_id == uuid.UUID(analisis_id)))
+    assert tarea.llamadas == [(analisis_id, str(fila_otp.id))]
+
+
+def test_el_reintento_de_un_codigo_reemplazado_no_entrega_nada(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    informes_scratch: Path,
+    modo_dev: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C1: un reintento cuyo código rotó tras el enqueue no entrega el muerto.
+
+    El envío síncrono falla y el reintento queda encolado; dentro de la
+    ventana de backoff el reenvío manual rota el código y entrega el
+    nuevo. Cuando el reintento vencido ejecuta, no debe volver a mandar
+    el código reemplazado (hoy lo reenvía por hasta ~31 min).
+    """
+    _, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
+        client, db, usuario_factory
+    )
+
+    def _reventar(*args, **kwargs) -> None:
+        raise RuntimeError("WhatsApp no responde")
+
+    from app.tasks.notificaciones import enviar_notificacion as _tarea_real
+
+    monkeypatch.setattr("app.api.v1.analisis.enviar_whatsapp", _reventar)
+    tarea = _TareaFalsa()
+    monkeypatch.setattr("app.tasks.notificaciones.enviar_notificacion", tarea)
+
+    analisis_id = _validar(client, headers, paciente, tipo_analisis, tipo_muestra)
+    id_uuid = uuid.UUID(analisis_id)
+    otp_enq = tarea.llamadas[0][1]
+
+    # La rotación dentro de la ventana: el reenvío manual entrega el nuevo.
+    from app.services.notificaciones import enviar_whatsapp as _enviar_real
+
+    monkeypatch.setattr("app.api.v1.analisis.enviar_whatsapp", _enviar_real)
+    antes = len(_lineas_outbox())
+    reenvio = client.post(f"{ANALISIS_URL}/{analisis_id}/reenviar-otp", headers=headers)
+    assert reenvio.status_code == 200, reenvio.text
+    entregadas = _lineas_outbox()[antes:]
+    assert len(entregadas) == 1
+
+    mensaje = json.loads(entregadas[0])["mensaje"]
+    codigo_nuevo = PATRON_CODIGO.search(mensaje)
+    assert codigo_nuevo is not None, mensaje
+    vigente = otp_vigente(db, id_uuid)
+    assert vigente.id != uuid.UUID(otp_enq)
+    assert vigente.codigo == hashlib.sha256(codigo_nuevo.group(1).encode()).hexdigest()
+
+    # El reintento vencido ejecuta: no entrega el código reemplazado.
+    monkeypatch.setattr("app.tasks.notificaciones.enviar_notificacion", _tarea_real)
+    _correr_reintento(analisis_id, otp_enq, db)
+    assert _lineas_outbox()[antes:] == entregadas
+    assert otp_vigente(db, id_uuid).id == vigente.id
+
+
+def test_la_exhaustion_de_reintentos_deja_senal_persistente(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    informes_scratch: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C2: agotar los reintentos deja una señal persistente y visible.
+
+    La exhaustión terminal debe quedar auditada siguiendo el patrón del
+    portal (A18): actor = el bioquímico validador, porque el nivel 3
+    exige ``auditoria.usuario_id`` NOT NULL y la tarea no tiene usuario
+    propio. Sin la señal, el OTP queda vigente-pero-no-entregado por
+    hasta 7 días sin que el operador lo vea.
+    """
+    bioquimico, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
+        client, db, usuario_factory
+    )
+
+    def _reventar(*args, **kwargs) -> None:
+        raise RuntimeError("WhatsApp no responde")
+
+    monkeypatch.setattr("app.api.v1.analisis.enviar_whatsapp", _reventar)
+    monkeypatch.setattr("app.tasks.notificaciones.enviar_whatsapp", _reventar)
+    tarea = _TareaFalsa()
+    monkeypatch.setattr("app.tasks.notificaciones.enviar_notificacion", tarea)
+    analisis_id = _validar(client, headers, paciente, tipo_analisis, tipo_muestra)
+    id_uuid = uuid.UUID(analisis_id)
+    fila_otp = db.scalar(select(Otp).where(Otp.analisis_id == id_uuid))
+
+    # Última ejecución posible: los reintentos ya están agotados.
+    monkeypatch.setattr("app.tasks.notificaciones.enviar_notificacion", _TAREA_REAL)
+    _correr_reintento(analisis_id, str(fila_otp.id), db, retries=5)
+
+    senal = db.scalar(
+        select(Auditoria).where(
+            Auditoria.entidad_afectada == "Otp",
+            Auditoria.entidad_id == fila_otp.id,
+            Auditoria.accion == "consultar",
+        )
+    )
+    assert senal is not None
+    assert senal.usuario_id == bioquimico.id
+    cambio = db.scalar(
+        select(CambioAuditoria).where(CambioAuditoria.auditoria_id == senal.id)
+    )
+    assert cambio is not None
+    assert cambio.campo == "notificacion"
+    assert "agotados" in (cambio.valor_nuevo or "")
+    # El token nunca entregado sigue vigente; no quedó renovación huérfana.
+    assert (
+        db.scalar(
+            select(func.count()).select_from(Otp).where(Otp.analisis_id == id_uuid)
+        )
+        == 1
+    )
+
+
+def test_el_reintento_de_un_codigo_reemplazado_deja_senal_persistente(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    informes_scratch: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C2 (rama rotada): la no-entrega de un código reemplazado se audita."""
+    bioquimico, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
+        client, db, usuario_factory
+    )
+
+    def _reventar(*args, **kwargs) -> None:
+        raise RuntimeError("WhatsApp no responde")
+
+    from app.tasks.notificaciones import enviar_notificacion as _tarea_real
+
+    monkeypatch.setattr("app.api.v1.analisis.enviar_whatsapp", _reventar)
+    tarea = _TareaFalsa()
+    monkeypatch.setattr("app.tasks.notificaciones.enviar_notificacion", tarea)
+    analisis_id = _validar(client, headers, paciente, tipo_analisis, tipo_muestra)
+    id_uuid = uuid.UUID(analisis_id)
+    fila_original = db.scalar(select(Otp).where(Otp.analisis_id == id_uuid))
+
+    # El código rota dentro de la ventana de backoff (reenvío manual).
+    emitir_otp(db, id_uuid)
+    assert otp_vigente(db, id_uuid).id != fila_original.id
+
+    monkeypatch.setattr("app.tasks.notificaciones.enviar_notificacion", _tarea_real)
+    _correr_reintento(analisis_id, str(fila_original.id), db)
+
+    senal = db.scalar(
+        select(Auditoria).where(
+            Auditoria.entidad_afectada == "Otp",
+            Auditoria.entidad_id == fila_original.id,
+            Auditoria.accion == "consultar",
+        )
+    )
+    assert senal is not None
+    assert senal.usuario_id == bioquimico.id
+    cambio = db.scalar(
+        select(CambioAuditoria).where(CambioAuditoria.auditoria_id == senal.id)
+    )
+    assert cambio is not None
+    assert "reemplazado" in (cambio.valor_nuevo or "")

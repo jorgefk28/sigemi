@@ -36,8 +36,9 @@ def expire_stale_tokens(db: Session | None = None) -> int:
         ahora = utcnow()
         rotados = 0
         for analisis_id in analisis_para_rotar(session, ahora):
-            _, codigo = emitir_otp(session, analisis_id, ahora)
-            enviar_notificacion.delay(str(analisis_id), codigo)
+            fila, _ = emitir_otp(session, analisis_id, ahora)
+            # The retry carries the OTP row, never the plaintext code.
+            enviar_notificacion.delay(str(analisis_id), str(fila.id))
             rotados += 1
         if propia:
             session.commit()

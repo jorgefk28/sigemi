@@ -5,8 +5,9 @@ With Cloud API credentials the message is posted to
 ``urllib.request`` (10 s timeout). Without credentials the provider runs
 in **dev mode**: the full message is appended to the pinned outbox
 ``backend/storage/outbox/whatsapp.jsonl`` and logged, so the whole flow
-stays verifiable without credentials. The plaintext code exists only in
-the message text and in the in-flight task arguments; the database
+stays verifiable without credentials. The plaintext code exists only
+inside the process that emits it — it reaches the message text and
+never the retry arguments, which carry the OTP row; the database
 stores its SHA-256 (A2).
 """
 

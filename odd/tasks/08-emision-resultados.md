@@ -590,3 +590,98 @@ corridas del lente risk y una del lente resilience, inspección completa de los 
 
 Decisión del integrador: los tres CRÍTICOS con causa determinista se corrigen en una
 lane acotada (RED→GREEN, un writer); los WARNING quedan como follow-ups registrados.
+
+### L13 — Corrección de los tres CRÍTICOS del review (2026-12-03)
+
+Lane `feat/l13-rev08-correccion`, base `sigemi_l13`, venv propio. Alcance cerrado a los tres
+CRÍTICOS de causa determinista que la entrada L12 atribuye al candidato; los WARNING y
+SUGGESTION quedan como follow-ups registrados y no se tocaron.
+
+**C1 — el reintento reenviaba un código muerto** (`app/tasks/notificaciones.py`). Los
+argumentos de la tarea ya no llevan el código en claro: llevan `analisis_id` + `otp_id`. Al
+ejecutar, la tarea consulta el token vigente del análisis; si la fila encolada ya no es la
+vigente (truncada por `reenviar-otp` o por el beat, o usada), no envía nada y registra la
+no-entrega (A20). Si sigue vigente, renueva el código con `emitir_otp` y envía ése: A2 guarda
+sólo el SHA-256, así que el claro capturado al encolar es irrecuperable y «enviar el vigente»
+sólo es posible renovándolo (A19). La renovación se revierte (`rollback`) antes de reintentar,
+de modo que la fila encolada sigue vigente para el próximo intento. Se actualizaron los tres
+emisores: `validar`, `reenviar-otp` y `expire_stale_tokens`.
+
+**C2 — la exhaustión era invisible** (`app/tasks/notificaciones.py`). Se persiste el fallo
+como fila de auditoría inmutable con el patrón del portal (A18): actor = bioquímico validador,
+`accion = consultar` (el catálogo cerrado no tiene «fallo de entrega»), `entidad_afectada =
+"Otp"`, `entidad_id` = fila del token y el motivo en `cambio_auditoria` (`campo =
+"notificacion"`). Cubre las dos ramas: reintentos agotados y token reemplazado antes de
+entregar. Sin validador no se inventa actor: se registra el error y no se escribe la fila.
+
+**C3 — el PDF rompía con texto no-latin-1** (`app/services/informes.py`). El único punto de
+layout translitera a latin-1 seguro antes de `multi_cell`: comillas tipográficas → rectas,
+rayas → guion, elipsis → `...`, espacio duro → espacio, euro → `EUR`, y cualquier otro
+carácter fuera de latin-1 se reemplaza (`errors="replace"`). El render nunca lanza por texto
+libre, así que `validar` ya no responde 500 antes del commit.
+
+**Asunciones registradas en esta lane** (el integrador las fusiona a `## Specs` si las
+aprueba; la numeración continúa la del documento):
+
+- **A19** — Entrega del reintento = renovación del token vigente. A2 hace irrecuperable el
+  claro, por lo que la tarea no puede «reenviar el mismo código»: verifica que la fila
+  encolada siga siendo la vigente y, en ese caso, emite una nueva (truncando la anterior, que
+  nunca se entregó) y envía ésa. La fila encolada es la identidad de la entrega, no el
+  secreto.
+- **A20** — Señal de fallo de entrega = fila de `auditoria` con `accion = consultar`, actor =
+  bioquímico validador (A18), entidad `Otp` y detalle en `cambio_auditoria`. No se inventa
+  tabla ni estado nuevo; `consultar` no afirma una entrega que no ocurrió.
+- **A21** — Saneo del PDF: tabla de transliteración para los glifos tipográficos conocidos y
+  `replace` para el resto. No se embebe una fuente Unicode (A1 pina `fpdf2` con fuentes core;
+  incrustar TTF sería un cambio de alcance).
+
+**Evidencia observada** (base `sigemi_l13`, venv propio; RED antes del fix en cada caso):
+
+- C1 RED: `test_el_reintento_se_encola_con_el_id_del_otp` → `ValueError: badly formed
+  hexadecimal UUID string` (el código en claro llegaba donde se espera un UUID);
+  `test_el_reintento_de_un_codigo_reemplazado_no_entrega_nada` → falla; el pin de rotación
+  mostraba `'TXG75GK9' == '<uuid>'`. GREEN tras el fix.
+- C2 RED: `assert senal is not None` → `None` en las dos ramas. GREEN tras el fix.
+- C3 RED: `fpdf.errors.FPDFUnicodeEncodingException: Character "“" ... outside the range ...
+  "helvetica"`. GREEN tras el fix; verificado además revirtiendo el fix con `git stash`
+  (vuelve a fallar) y restaurándolo.
+- `.venv/bin/python -m pytest tests/test_diag_informes.py tests/test_diag_otp.py
+  tests/test_diag_analisis.py -q` → 29 passed, exit 0.
+- `.venv/bin/python -m pytest -q` (suite completa) → 562 passed, exit 0.
+- `.venv/bin/ruff check .` → All checks passed. `ruff format --check .` → 95 files already
+  formatted.
+
+**Desviación de superficie reportada**: `app/api/v1/analisis.py` se tocó (import de `Otp`,
+firma de `_notificar_con_reintento` y sus dos llamadas) aunque no figuraba en la lista de
+superficies permitidas. Sin ese cambio el enqueue seguiría enviando el código en claro por el
+broker y C1 no quedaría cerrado en el camino real de `validar`/`reenviar-otp`. El cambio es
+mínimo y no altera reglas ni contratos de respuesta.
+
+Commits: `6b1ccfb` (C1), `62ef37c` (C2), `70a5de8` (C3). Sin push ni merge: queda para el
+integrador.
+
+### L13.1 — Enriquecimiento del C3 tras la segunda corrida del lente resilience (2026-12-03)
+
+Una segunda corrida independiente del lente resilience convergió con la primera y aportó dos
+precisiones sobre C3, ya aplicadas en `157bc9c`:
+
+1. **El caso RED usa glifos clínicos reales**, no sólo comillas y raya: el hallazgo lleva
+   comilla tipográfica, em dash, en dash, `U+2265` (≥) y `U+2022` (bullet), y la obra social
+   un emoji sin equivalente latin-1. La tabla de saneo se extendió con `≥ → ">="`,
+   `≤ → "<="` y `• → "-"`, para que un umbral clínico no quede como carácter de reemplazo;
+   el resto sigue cayendo en `replace` y el render nunca lanza.
+2. **Pin transaccional**: el render ocurre antes del `commit` de `validar`. Si la compilación
+   lanza, la respuesta es `500` y, al cerrar la sesión sin commit (`get_db` sólo hace
+   `close()`), el análisis conserva su estado previo —`terminado`, sin `fecha_validacion` ni
+   validador— y no quedan filas de `informe_resultados` ni de `otp`. Nada queda congelado a
+   medio cerrar y la validación puede reintentarse. Es un pin (verde desde el inicio): falla
+   si alguien mueve el `commit` antes del render.
+
+**Evidencia**: el caso ampliado es RED sin la extensión de la tabla (el stash deja sólo la
+revisión `70a5de8` y la aserción de transliteración falla) y GREEN con ella.
+`.venv/bin/python -m pytest` → **563 passed**, exit 0. `ruff check .` limpio;
+`ruff format --check .` 95 archivos formateados.
+
+Los WARNING adicionales que reportó esa corrida (rotación no atómica, WhatsApp síncrono de
+10 s en el request path, OTP consumido antes de entregar, sin camino de reparación del
+informe) **no son scope de esta lane**: quedan como follow-ups registrados por el integrador.

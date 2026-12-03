@@ -33,6 +33,7 @@ from app.models.access import Profesional
 from app.models.audit import Auditoria
 from app.models.catalogs import TipoAnalisis, TipoMuestra
 from app.models.clinical import (
+    AnalisisMicologico,
     FichaClinica,
     InformeResultados,
     Otp,
@@ -374,11 +375,8 @@ def test_el_fallo_de_notificacion_no_invalida_la_validacion(
     assert fila_otp is not None
 
     assert len(tarea.llamadas) == 1
-    assert tarea.llamadas[0][0] == analisis_id
-    codigo = tarea.llamadas[0][1]
-    assert re.fullmatch(r"[A-Z2-9]{8}", codigo)
-    # The retried argument is the same code the OTP row stores as its hash.
-    assert fila_otp.codigo == hashlib.sha256(codigo.encode()).hexdigest()
+    # C1: el reintento se encola con la fila OTP, nunca con el código.
+    assert tarea.llamadas[0] == (analisis_id, str(fila_otp.id))
 
 
 def test_el_codigo_viaja_solo_en_el_mensaje_y_se_guarda_como_hash(
@@ -412,3 +410,135 @@ def test_el_codigo_viaja_solo_en_el_mensaje_y_se_guarda_como_hash(
     assert fila_otp.codigo != codigo.group(1)
     assert len(fila_otp.codigo) == 64
     assert fila_otp.codigo == hashlib.sha256(codigo.group(1).encode()).hexdigest()
+
+
+def test_un_texto_con_caracteres_tipograficos_no_rompe_el_pdf(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    informes_scratch: Path,
+    modo_dev: None,
+) -> None:
+    """C3: Helvetica sólo codifica latin-1; el texto libre se sanea.
+
+    Un carácter fuera de latin-1 (comilla curva, raya) en un campo libre
+    hacía que el render lanzara y ``validar`` respondiera 500 sin
+    manejar, antes del commit. El saneo translitera a latin-1 seguro y
+    nunca lanza.
+    """
+    _, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
+        client, db, usuario_factory
+    )
+    # Un carácter sin equivalente latin-1 (emoji) en otro campo libre: el
+    # saneo nunca lanza, reemplaza.
+    paciente.obra_social = "OSDE 🍄"
+    db.flush()
+
+    analisis_id = _ingresar_muestra(
+        client, headers, paciente, tipo_analisis, tipo_muestra
+    )["analisis"]["id"]
+    dato_clinico = (
+        "prueba “quote” — em-dash ≥ 10 UFC • colonias — segunda línea – con guion"
+    )
+    for estado, hallazgos in (
+        ("en_proceso", [{"tipo_hallazgo": "examen_directo", "dato": "Sin hifas"}]),
+        ("terminado", [{"tipo_hallazgo": "cultivo", "dato": dato_clinico}]),
+    ):
+        avance = client.patch(
+            f"{ANALISIS_URL}/{analisis_id}/estado",
+            json={"estado": estado, "hallazgos": hallazgos},
+            headers=headers,
+        )
+        assert avance.status_code == 200, avance.text
+
+    validado = client.post(f"{ANALISIS_URL}/{analisis_id}/validar", headers=headers)
+    assert validado.status_code == 200, validado.text
+
+    id_uuid = uuid.UUID(analisis_id)
+    informe = db.scalar(
+        select(InformeResultados).where(InformeResultados.analisis_id == id_uuid)
+    )
+    assert informe is not None
+    contenido = ruta_de_informe(informe).read_bytes()
+    assert contenido.startswith(b"%PDF")
+    assert informe.hash_archivo == hashlib.sha256(contenido).hexdigest()
+
+    # El texto sobrevive transliterado: comillas rectas, guiones, >= y bullet.
+    texto = _texto_pdf(contenido)
+    assert (
+        'prueba "quote" - em-dash >= 10 UFC - colonias - segunda línea - con guion'
+        in texto
+    )
+    assert "OSDE" in texto
+
+
+def test_un_fallo_de_render_no_deja_el_analisis_congelado(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    informes_scratch: Path,
+    modo_dev: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C3 (pin transaccional): el render ocurre antes del commit.
+
+    Si la compilación del PDF lanza dentro de la transacción de
+    ``validar``, la respuesta es ``500`` y nada queda commiteado: el
+    análisis conserva su estado previo (``terminado``) y no existen fila
+    de informe ni OTP huérfanos. Así el operador puede reintentar la
+    validación en vez de quedar con un análisis a medio cerrar.
+    """
+    from fastapi.testclient import TestClient as _TestClient
+
+    from app.main import app
+
+    _, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
+        client, db, usuario_factory
+    )
+    analisis_id = _ingresar_muestra(
+        client, headers, paciente, tipo_analisis, tipo_muestra
+    )["analisis"]["id"]
+    for estado, hallazgos in (
+        ("en_proceso", [{"tipo_hallazgo": "examen_directo", "dato": "Sin hifas"}]),
+        ("terminado", [{"tipo_hallazgo": "cultivo", "dato": "Dermatofito"}]),
+    ):
+        avance = client.patch(
+            f"{ANALISIS_URL}/{analisis_id}/estado",
+            json={"estado": estado, "hallazgos": hallazgos},
+            headers=headers,
+        )
+        assert avance.status_code == 200, avance.text
+
+    def _reventar(*args, **kwargs) -> None:
+        raise RuntimeError("el render del PDF falló")
+
+    monkeypatch.setattr("app.api.v1.analisis.generar_informe", _reventar)
+
+    with _TestClient(app, raise_server_exceptions=False) as cliente_crudo:
+        respuesta = cliente_crudo.post(
+            f"{ANALISIS_URL}/{analisis_id}/validar", headers=headers
+        )
+    assert respuesta.status_code == 500, respuesta.text
+
+    # `get_db` cierra sin commit: la transacción se revierte al cerrar.
+    db.rollback()
+
+    analisis = db.get(AnalisisMicologico, uuid.UUID(analisis_id))
+    assert analisis.estado == "terminado"
+    assert analisis.fecha_validacion is None
+    assert analisis.profesional_validador_id is None
+    id_uuid = uuid.UUID(analisis_id)
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(InformeResultados)
+            .where(InformeResultados.analisis_id == id_uuid)
+        )
+        == 0
+    )
+    assert (
+        db.scalar(
+            select(func.count()).select_from(Otp).where(Otp.analisis_id == id_uuid)
+        )
+        == 0
+    )

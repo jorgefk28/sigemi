@@ -133,6 +133,39 @@ def _fecha(valor: datetime | None) -> str:
     return valor.strftime("%d/%m/%Y %H:%M")
 
 
+#: Typographic glyphs that have no latin-1 equivalent, mapped to safe ASCII.
+_TRANSLITERACION = str.maketrans(
+    {
+        "\u201c": '"',  # left double quotation mark
+        "\u201d": '"',  # right double quotation mark
+        "\u2018": "'",  # left single quotation mark
+        "\u2019": "'",  # right single quotation mark
+        "\u2013": "-",  # en dash
+        "\u2014": "-",  # em dash
+        "\u2026": "...",  # horizontal ellipsis
+        "\u2022": "-",  # bullet
+        "\u2265": ">=",  # greater-than or equal (clinical thresholds)
+        "\u2264": "<=",  # less-than or equal
+        "\u00a0": " ",  # no-break space
+        "\u20ac": "EUR",  # euro sign
+    }
+)
+
+
+def _texto_seguro(valor: object) -> str:
+    """Transliterate free text to something Helvetica can encode.
+
+    The core ``Helvetica`` font only covers latin-1: a typographic quote
+    or dash in a patient name, a finding or the health insurance used to
+    make the render raise before the validation commit (C3). Known glyphs
+    map to their ASCII equivalent and anything else outside latin-1 is
+    replaced, so the report never fails on user-provided text.
+    """
+    texto = "" if valor is None else str(valor)
+    texto = texto.translate(_TRANSLITERACION)
+    return texto.encode("latin-1", errors="replace").decode("latin-1")
+
+
 def _renderizar_pdf(datos: dict[str, object]) -> bytes:
     """Lay out the report as a one-column A4 document."""
     pdf = FPDF(format="A4")
@@ -141,7 +174,9 @@ def _renderizar_pdf(datos: dict[str, object]) -> bytes:
 
     def linea(texto: str, estilo: str = "", tamano: int = 11) -> None:
         pdf.set_font("Helvetica", estilo, tamano)
-        pdf.multi_cell(0, text=texto, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.multi_cell(
+            0, text=_texto_seguro(texto), new_x=XPos.LMARGIN, new_y=YPos.NEXT
+        )
 
     def seccion(titulo: str) -> None:
         pdf.ln(2)
