@@ -226,10 +226,14 @@ def test_los_reportes_sin_datos_avisan_en_vez_de_exportar_vacio(
     bioquimico = usuario_factory(roles=("bioquimico",))
     headers = _headers(_token(client, bioquimico.correo_electronico))
 
-    for tipo in ("inventario", "desechos"):
+    # S9 habilitó el tipo «inventario» (UCE-LAB-13); «desechos» sigue pendiente
+    # porque su subsistema es la fase 2 de LAB y todavía no tiene datos.
+    for tipo in ("desechos",):
         response = client.get(f"{REPORTES_URL}/{tipo}", headers=headers)
         assert response.status_code == 400, response.text
         assert "todavía no tiene datos" in response.json()["detail"]
+        exportacion = client.get(f"{REPORTES_URL}/{tipo}/exportar", headers=headers)
+        assert exportacion.status_code == 400, exportacion.text
 
     desconocido = client.get(f"{REPORTES_URL}/otro", headers=headers)
     assert desconocido.status_code == 400

@@ -22,9 +22,11 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.audit import Auditoria
 from app.models.inventory import (
     CategoriaInsumo,
@@ -255,3 +257,163 @@ def test_renderizado_directo_no_toca_disco(db: Session, usuario_factory) -> None
 
     assert a_csv(datos).startswith(b"\xef\xbb\xbf")
     assert a_pdf(datos).startswith(b"%PDF")
+
+
+# --------------------------------------------------------------------------
+# Endpoint REP-U01, tipo «inventario» (autorización del integrador, S9/T4)
+# --------------------------------------------------------------------------
+
+REPORTES_URL = f"{settings.api_v1_prefix}/reportes"
+
+
+def _token(client, correo: str) -> str:
+    response = client.post(
+        f"{settings.api_v1_prefix}/auth/login",
+        data={"username": correo, "password": "Secreta123"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["access_token"]
+
+
+def _headers(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def reconciliar_storage(tmp_path, monkeypatch):
+    """El endpoint real escribe en settings.reportes_dir; no ensuciar el arbol."""
+    monkeypatch.setattr("app.services.insumos_reporte._dir_reportes", lambda: tmp_path)
+    return tmp_path
+
+
+def test_reporte_inventario_previsualiza_las_cuatro_secciones(
+    client: TestClient, db: Session, usuario_factory, reconciliar_storage
+) -> None:
+    bioquimico = usuario_factory(roles=("bioquimico",))
+    headers = _headers(_token(client, bioquimico.correo_electronico))
+    _, ubicacion, insumo = _base(db, umbral=Decimal("50"))
+    lote = _lote(db, insumo, "L-1", dias=90, cantidad="10")
+    _lote(db, insumo, "L-2", dias=3, cantidad="4")
+    _movimiento(db, lote, bioquimico.id, ubicacion.id)
+
+    response = client.get(
+        f"{REPORTES_URL}/inventario",
+        params={"fecha_desde": str(HOY), "fecha_hasta": str(HOY)},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    cuerpo = response.json()
+    assert set(cuerpo) == {
+        "items",
+        "total",
+        "limit",
+        "offset",
+        "columnas",
+        "movimientos",
+        "total_movimientos",
+        "total_bajo_umbral",
+        "total_por_vencer",
+    }
+    assert cuerpo["items"][0]["insumo"] == "Alcohol 96%"
+    assert Decimal(cuerpo["items"][0]["stock_actual"]) == Decimal("14")
+    assert cuerpo["columnas"] == list(COLUMNAS_STOCK)
+    assert cuerpo["movimientos"]["ingreso"] == 1
+    assert cuerpo["total_movimientos"] == 1
+    assert cuerpo["total_bajo_umbral"] == 1
+    assert cuerpo["total_por_vencer"] == 1
+
+
+def test_reporte_inventario_exporta_persiste_y_audita(
+    client: TestClient, db: Session, usuario_factory, reconciliar_storage
+) -> None:
+    administrador = usuario_factory(roles=("administrador",))
+    headers = _headers(_token(client, administrador.correo_electronico))
+    _, ubicacion, insumo = _base(db)
+    lote = _lote(db, insumo, "L-1", dias=90, cantidad="10")
+    _movimiento(db, lote, administrador.id, ubicacion.id)
+
+    response = client.get(
+        f"{REPORTES_URL}/inventario/exportar",
+        params={"fecha_desde": str(HOY), "fecha_hasta": str(HOY), "formato": "csv"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.content.startswith(b"\xef\xbb\xbf")
+    assert "attachment" in response.headers["content-disposition"]
+    assert response.headers["content-disposition"].endswith('.csv"')
+
+    fila = db.scalar(select(ReporteInventario))
+    assert fila is not None
+    assert fila.usuario_id == administrador.id
+    assert fila.ruta_archivo.endswith(".csv")
+    assert (reconciliar_storage / fila.ruta_archivo).is_file()
+
+    eventos = list(
+        db.scalars(
+            select(Auditoria).where(
+                Auditoria.entidad_afectada == "reporte_inventario",
+                Auditoria.entidad_id == fila.id,
+            )
+        )
+    )
+    assert [evento.accion for evento in eventos] == ["crear"]
+
+
+def test_reporte_inventario_exporta_pdf(
+    client: TestClient, db: Session, usuario_factory, reconciliar_storage
+) -> None:
+    bioquimico = usuario_factory(roles=("bioquimico",))
+    headers = _headers(_token(client, bioquimico.correo_electronico))
+    _, _, insumo = _base(db, umbral=Decimal("99"))
+    _lote(db, insumo, "L-1", dias=5, cantidad="1")
+
+    response = client.get(
+        f"{REPORTES_URL}/inventario/exportar",
+        params={"formato": "pdf"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.content.startswith(b"%PDF")
+    assert response.headers["content-type"].startswith("application/pdf")
+
+
+def test_reporte_inventario_rechaza_formato_y_periodo_vacio(
+    client: TestClient, db: Session, usuario_factory, reconciliar_storage
+) -> None:
+    administrador = usuario_factory(roles=("administrador",))
+    headers = _headers(_token(client, administrador.correo_electronico))
+
+    formato = client.get(
+        f"{REPORTES_URL}/inventario/exportar",
+        params={"formato": "xlsx"},
+        headers=headers,
+    )
+    assert formato.status_code == 400, formato.text
+    assert formato.json()["campo"] == "formato"
+
+    vacio = client.get(
+        f"{REPORTES_URL}/inventario/exportar",
+        params={
+            "fecha_desde": str(HOY - timedelta(days=400)),
+            "fecha_hasta": str(HOY - timedelta(days=399)),
+        },
+        headers=headers,
+    )
+    assert vacio.status_code == 400, vacio.text
+    assert "No hay datos" in vacio.json()["detail"]
+
+
+def test_tipo_inventario_es_solo_bioquimico_y_administrador(
+    client: TestClient, usuario_factory
+) -> None:
+    profesor = usuario_factory(roles=("profesor",))
+
+    response = client.get(
+        f"{REPORTES_URL}/inventario",
+        headers=_headers(_token(client, profesor.correo_electronico)),
+    )
+
+    assert response.status_code == 403, response.text

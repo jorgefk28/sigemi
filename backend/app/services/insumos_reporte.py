@@ -14,11 +14,11 @@ UCE-LAB-13 paso 6 says «El sistema registra el reporte y el evento en la tabla
 de auditoría»: every export writes one ``reporte_inventario`` row and one audit
 row. That is why ``reporte_inventario`` exists in level 3 (decisión cerrada).
 
-**Storage (assumption A10 / gap G5).** Files go under ``backend/storage/
-reportes`` and ``ruta_archivo`` keeps the relative name, mirroring
-``informes_dir``. The setting belongs to the integrator; until it exists this
-module falls back to the assumption's path through ``getattr``, so adding the
-setting later needs no change here.
+**Storage (A10, G5 decided by the integrator).** Files go under
+``settings.reportes_dir`` — ``backend/storage/reportes`` by default, same
+relative-to-backend convention as ``informes_dir`` — and ``ruta_archivo`` keeps
+the relative name. ``backend/storage/`` is git-ignored, so exports never dirty
+the change.
 """
 
 from __future__ import annotations
@@ -46,9 +46,6 @@ from app.services.insumos import MODULO_AUDITORIA
 from app.services.usuarios import ReglaDeUsuario
 
 ENTIDAD_REPORTE = "reporte_inventario"
-
-#: Assumption A10: relative to the backend directory, like ``informes_dir``.
-DIR_POR_DEFECTO = "storage/reportes"
 
 #: The accepted formats (UCE-LAB-13 paso 5 + excepción paso 5).
 FORMATOS = ("csv", "pdf")
@@ -80,8 +77,8 @@ def validar_rango(fecha_desde: date, fecha_hasta: date) -> None:
 
 
 def _dir_reportes() -> Path:
-    """Resolve the storage directory, honouring the setting once it exists."""
-    configurado = Path(getattr(settings, "reportes_dir", DIR_POR_DEFECTO))
+    """Resolve ``settings.reportes_dir`` against the backend directory."""
+    configurado = Path(settings.reportes_dir)
     if configurado.is_absolute():
         return configurado
     return BACKEND_DIR / configurado

@@ -419,11 +419,11 @@ rediseño.
 | T1 | Backend catálogos LAB: `categorias-insumos`, `ubicaciones-almacenamiento` y CRUD de `insumos` con baja lógica | S4, S8 | `app/api/v1/inventario.py` (nuevo) + `app/schemas/` + `app/services/` | ✅ (lane backend: `categorias_insumos.py`, `ubicaciones.py`, `insumos.py`) |
 | T2 | Backend de movimientos: ingreso de lote, retiro FEFO, devolución referenciada y trazabilidad con export CSV | S1, S2, S5, S7 | idem | ✅ (lane backend) |
 | T3 | Backend de alertas y umbrales: `PATCH /insumos/{id}/umbrales` + `GET /insumos/alertas` | S6, S10 | idem | ✅ (lane backend) |
-| T4 | Backend del reporte de inventario: tipo `inventario` en `/reportes` (sale de `TIPOS_PENDIENTES`), persistencia `reporte_inventario` + auditoría, export CSV/PDF | S9 | `app/api/v1/reportes.py` (extensión) | 🟡 servicio listo (`services/insumos_reporte.py`); costura en `reportes.py` pendiente del integrador |
+| T4 | Backend del reporte de inventario: tipo `inventario` en `/reportes` (sale de `TIPOS_PENDIENTES`), persistencia `reporte_inventario` + auditoría, export CSV/PDF | S9 | `app/api/v1/reportes.py` (extensión) | ✅ (lane backend, autorizada por el integrador) |
 | T5 | Pantallas P1/P2: LAB-U01, LAB-U02, LAB-U09, LAB-U12 | S3, S5, S10 | `frontend/src/features/inventario/` | ✅ |
 | T6 | Pantallas P3: LAB-U04, LAB-U05, LAB-U06, LAB-U07, LAB-U08 | S1, S2, S4, S6, S7 | idem | ✅ |
 | T7 | Pantallas P6: LAB-U10, LAB-U11 | S8 | idem | ✅ |
-| T8 | Costura con REP: habilitar tipo «Inventario» en REP-U01 y cablear la tarjeta «Alertas de stock» de REP-U02 al endpoint real | S9, S10 | `features/reportes/`, `features/dashboard/` (superficie de la feature 06) | ◐ tarjeta REP-U02 cableada; tipo `inventario` de REP-U01 depende de T4 (backend) y del integrador |
+| T8 | Costura con REP: habilitar tipo «Inventario» en REP-U01 y cablear la tarjeta «Alertas de stock» de REP-U02 al endpoint real | S9, S10 | `features/reportes/`, `features/dashboard/` (superficie de la feature 06) | ◐ tarjeta REP-U02 cableada; el tipo `inventario` de REP-U01 ya tiene backend (T4 ✅) y queda del lado de la feature 06 |
 
 **Entrega de pantallas (2026-12-03, rama `feat/lab-fase1-pantallas`)**: las 12 pantallas viven en
 `frontend/src/screens/sigemi/` — no en `frontend/src/features/inventario/` — porque así las
@@ -712,3 +712,38 @@ Verificación: `pytest -q` → suite completa verde (exit 0), 31 tests en
 `insumos`, `categorias_insumos`, `ubicaciones` y `movimientos`; y en
 `reportes.py` habilitar `inventario` con `resumen()`/`generar_reporte()` de
 `services/insumos_reporte.py` + el setting `reportes_dir` (G5).
+
+---
+
+### L10 — Backend S9 cableado en `/reportes` (lane backend, 2026-12-03)
+
+El integrador adjudicó (opción A) `backend/app/api/v1/reportes.py` **solo para el
+tipo `inventario`** y fijó G5 en `settings.reportes_dir = "storage/reportes"`
+(commit `37026af`, traído con `git merge main`). Implementado:
+
+- `TIPOS_DISPONIBLES = ("clinico", "inventario")`; `TIPOS_PENDIENTES` queda con
+  `desechos`, cuyo mensaje se ajustó a «El reporte de desechos…» (el de inventario
+  dejó de aplicar, criterio 2 de S9).
+- `GET /reportes/inventario` previsualiza el stock paginado (mismo sobre
+  `{items,total,limit,offset}`) más `columnas` y los conteos de las otras tres
+  secciones (movimientos por tipo, bajo umbral, próximos a vencer).
+- `GET /reportes/inventario/exportar?formato=csv|pdf` usa
+  `generar_reporte()`: escribe en `settings.reportes_dir`, persiste
+  `reporte_inventario` y audita `crear` (paso 6). Formato inválido → `400` +
+  `campo="formato"`; período sin datos → `400` con el mensaje de la excepción
+  paso 4. El clinico no cambió de comportamiento y sigue sin registrar export
+  (silencio de UCE-REP-01).
+- Asunción declarada: sin `fecha_desde`/`fecha_hasta` el período es **el mes
+  corriente hasta hoy**, porque `reporte_inventario` exige ambos extremos
+  (nivel 3, NOT NULL) y REP-U01 los envía opcionales. Vive en
+  `_rango_por_defecto` y es una línea si el owner define otro default.
+- Actualicé la expectativa de `tests/test_rep_reportes.py` que fijaba el `400`
+  para `inventario`: la conducta cambió por requisito (S9 criterio 2) y el test
+  ahora prueba que `desechos` sigue pendiente también en `/exportar`.
+
+Verificación: `pytest -q` → suite completa verde (exit 0); `pytest
+tests/test_lab_reporte.py tests/test_rep_reportes.py` → 19 passed;
+`ruff check .` y `ruff format --check .` verdes.
+
+**Costura restante del integrador**: únicamente incluir en `router.py`
+`insumos`, `categorias_insumos`, `ubicaciones` y `movimientos`.

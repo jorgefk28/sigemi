@@ -236,3 +236,35 @@ class AlertaItem(BaseModel):
 
 class AlertaList(Paginacion):
     items: list[AlertaItem]
+
+
+# --------------------------------------------------------------------------
+# Reporte de inventario (S9, UCE-LAB-13 — previsualización de REP-U01)
+# --------------------------------------------------------------------------
+
+
+class ReporteInventarioRow(BaseModel):
+    """One stock row of the inventory report preview."""
+
+    insumo: str
+    categoria: str
+    unidad_medida: str
+    stock_actual: Decimal
+    umbral_minimo: Decimal
+    estado: str
+
+
+class ReporteInventarioPreview(Paginacion):
+    """The preview of the «Inventario» type (UCE-LAB-13 paso 4).
+
+    The stock table is paginated like every list; the other three sections of
+    the UCE description travel as counts, because the preview's job is to show
+    what the export will contain before writing the file.
+    """
+
+    items: list[ReporteInventarioRow]
+    columnas: list[str]
+    movimientos: dict[str, int]
+    total_movimientos: int
+    total_bajo_umbral: int
+    total_por_vencer: int
