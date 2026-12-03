@@ -26,7 +26,7 @@ from __future__ import annotations
 import csv
 import io
 import uuid
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -302,7 +302,7 @@ def registrar_retiro(
     alertas: list[str] = []
     if stock_actual(db, insumo_id) <= insumo.umbral_minimo:
         alertas.append("El stock del insumo quedó por debajo del umbral mínimo")
-    if lote.fecha_vencimiento <= hoy + insumo.dias_alerta_vencimiento:
+    if lote.fecha_vencimiento <= hoy + timedelta(days=insumo.dias_alerta_vencimiento):
         alertas.append("El lote está próximo a su fecha de vencimiento")
 
     return movimiento, alertas

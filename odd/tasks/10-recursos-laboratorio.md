@@ -417,7 +417,7 @@ rediseño.
 | ID | Tarea | Specs | Ruta | Estado |
 |---|---|---|---|---|
 | T1 | Backend catálogos LAB: `categorias-insumos`, `ubicaciones-almacenamiento` y CRUD de `insumos` con baja lógica | S4, S8 | `app/api/v1/inventario.py` (nuevo) + `app/schemas/` + `app/services/` | ✅ (lane backend: `categorias_insumos.py`, `ubicaciones.py`, `insumos.py`) |
-| T2 | Backend de movimientos: ingreso de lote, retiro FEFO, devolución referenciada y trazabilidad con export CSV | S1, S2, S5, S7 | idem | ⏳ |
+| T2 | Backend de movimientos: ingreso de lote, retiro FEFO, devolución referenciada y trazabilidad con export CSV | S1, S2, S5, S7 | idem | ✅ (lane backend) |
 | T3 | Backend de alertas y umbrales: `PATCH /insumos/{id}/umbrales` + `GET /insumos/alertas` | S6, S10 | idem | ✅ (lane backend) |
 | T4 | Backend del reporte de inventario: tipo `inventario` en `/reportes` (sale de `TIPOS_PENDIENTES`), persistencia `reporte_inventario` + auditoría, export CSV/PDF | S9 | `app/api/v1/reportes.py` (extensión) | ⏳ |
 | T5 | Pantallas P1/P2: LAB-U01, LAB-U02, LAB-U09, LAB-U12 | S3, S5, S10 | `frontend/src/features/inventario/` | ⏳ |
@@ -550,3 +550,47 @@ sobre el feed mezclado. Si el owner prefiere la ventana estrictamente futura
 
 Verificación: `pytest tests/test_lab_alertas.py` → 9 passed; ruff check/format en
 verde.
+
+---
+
+### L6 — Backend T2: movimientos con FEFO, A2/D2b/A3/A4/A1 (lane backend, 2026-12-03)
+
+Entregado S1, S2, S5 y S7 sobre `app/api/v1/movimientos.py` +
+`app/services/movimientos.py`:
+
+- `POST /movimientos-inventario/ingresos` (sólo administrador): crea o refuerza el
+  lote y registra el movimiento en la misma transacción, auditando `crear` lote +
+  `crear` movimiento (paso 7). Insumo inexistente → `400 campo="insumo_id"` con el
+  texto que ofrece UC-LAB-06 (excepción paso 3); cantidad ≤ 0 y ubicación inexistente
+  con su `campo`. Lote repetido: **D2c** — mismo vencimiento suma `cantidad_actual` y
+  `cantidad_inicial` (audita `modificar` sobre el lote); distinto vencimiento → `400
+  campo="numero_lote"`.
+- `POST /movimientos-inventario/retiros` (tres roles): sugiere FEFO en el detalle del
+  insumo, valida suficiencia contra el lote elegido (A3), rechaza lote vencido (D2b) e
+  insumo inactivo, exige exactamente un destino (análisis o práctica), y devuelve
+  `alertas` del paso 6 sin bloquear.
+- `POST /movimientos-inventario/devoluciones` (tres roles): cantidad ≤ saldo
+  devolvible, `devolucion_referencia_id` al retiro, incremento del lote e `aviso =
+  "Vencido — no utilizable"` cuando el lote ya venció (A1, sin columna nueva). Hereda
+  ubicación y destino del retiro (no se re-declaran).
+- `GET /movimientos-inventario` (tres roles): tabla cronológica descendente con las
+  columnas de la postcondición + `devolucion_referencia_id`; filtros `insumo_id`,
+  `tipo_movimiento`, `usuario_id`, `fecha_desde`/`fecha_hasta`; rango invertido → `400`
+  (excepción paso 2). `GET /movimientos-inventario/retiros` alimenta el selector de
+  LAB-U08 con `saldo_devolvible` y `lote_vencido`.
+- `GET /movimientos-inventario/exportar`: CSV `;` + BOM UTF-8, sin persistir reporte
+  (A9) y sin auditar.
+
+**A4 aplicado en escrituras**: `lote.estado` se recalcula en cada write (`agotado` a
+cero, `vencido` si ya venció al escribir, `activo` al volver a tener stock por una
+devolución). Las alertas y el FEFO siguen leyendo las fechas, nunca esa columna.
+
+Asunción registrada (nueva, mínimo alcance): el retiro exige **exactamente uno** de
+`analisis_id` / `practica_educativa`. El paso 2 dice «el análisis o práctica de
+destino» y el nivel 3 admite ambos nulos; aceptar ninguno dejaría movimientos sin
+trazabilidad de destino, que es lo que UC-LAB-07 pide mostrar. Si el owner prefiere
+permitir retiros sin destino declarado, es quitar una guarda en
+`registrar_retiro`.
+
+Verificación: `pytest tests/test_lab_movimientos.py` → 25 passed; suite completa
+`pytest -q` → 612 passed, exit 0; ruff check/format en verde.
