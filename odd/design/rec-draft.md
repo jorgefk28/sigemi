@@ -726,3 +726,10 @@ acá).
 | **G12 residuo** | `ausencia_profesional.reprogramacion_aplicada` no tiene secuencia que la escriba: el flujo «ausencia → ofrecer reagendación a los turnos afectados» no existe en el nivel 1 (A19) | A19; §5.1 G12 queda parcialmente resuelto |
 | **G8** | La vía manual de alta en lista de espera (REC-23) sigue sin secuencia; las cinco pantallas de esta sección no la rozan | §5.2 G8 |
 | **Supuestos nuevos** | A15 (capa de profesionales en el alta manual), A18 (confirmación administrador en la tercera reprogramación), A22 (turnos activos al bloquear espacio/grupo) | Tabla de decisiones; requieren aprobación del dueño en el paso 4 |
+### R4 — G7: redacción corregida por el integrador (2026-12-03)
+
+G7 afirmaba que `turno.profesional_id` es «obligatorio»: es texto anterior a la enmienda
+de la feature 04 (T1/T2, migración `d4e2a91f7b30`), que ya lo había hecho **nullable** —
+el nivel 3 (L99) dice de `espacio_id` «nulo al crear el turno, por la misma razón que
+`profesional_id`». El fondo del hueco sigue válido y reportado: ningún UCE asigna
+profesional al turno, y confluye en la decisión de perfil profesional del owner.

@@ -504,6 +504,415 @@ El selector de tipo de análisis se llena con `GET /tipos-analisis` (T1 de
 
 **Fuera de alcance**: asignar la indicación a un turno (REC-01 paso 7, Agente IA).
 
+### Paso 3 (cerrado) — especificaciones de la agenda (REC-U01, U02, U03, U04, U10)
+
+Mergeadas desde `odd/design/rec-draft.md` §8 el 2026-12-03, tras la revisión humana del
+owner (ver `## Log`): «Specs de draft revisadas y aprobadas». Los supuestos A15, A18 y A22
+quedan ratificados con esa aprobación.
+
+Las cinco pantallas restantes del subsistema son las de agenda. Su respaldo nuevo es
+**UC-REC-30 / UCE-REC-30** (incorporado al nivel 1 el 03/12/2026), más los UCE-REC-06,
+07, 08, 15, 20, 21, 22, 24 y 27 que ya nombraban pasos de pantalla. Las citas de línea
+corresponden a `TF_2026_Requerimientos_KLUKA_JORGE.md` y a
+`Diagramas/modelo_esquema_bd_sigemi.md` en su estado al 03/12/2026.
+
+Formato idéntico al de `## Screens` del feature doc: el integrador lo mergea literal
+tras la revisión humana. Los endpoints se proponen como contrato (mismo prefijo
+`/api/v1` que T4a); T4b los implementa y, si cambia un nombre, la corrección se
+registra en el Log. Ningún endpoint de agenda existe todavía.
+
+### Decisiones que ordenan el grupo
+
+| ID | Decisión | Por qué |
+|---|---|---|
+| **A13** | Dueño de escritura por entidad: `configuracion_agenda` y `periodo_inhabilitado` se editan en REC-U10 (REC-07 + REC-30 pasos 3 y 6); `bloqueo_agenda` **sobre espacio o grupo** se crea en REC-U10 (REC-30 paso 7); el bloqueo de **día/franja sin espacio** se crea en REC-U01 (UCE-REC-08/27); `disponibilidad_profesional` y `ausencia_profesional` se editan en REC-U10 (REC-30 paso 8); `espacio_atencion`, `grupo_espacio` y `tipo_bloqueo` se gestionan en REC-U10 (REC-30 pasos 4-5) | REC-08/27 operan sobre el calendario con los turnos a la vista (paso 2) y su excepción maneja turnos concretos; REC-30 paso 7 declara el bloqueo por espacio o grupo, que no es la operación del calendario. Así G10-G12 se cierran sin borrar ni fusionar pasos del nivel 1 |
+| **A14** | REC-U10 se declara **P3** (el formulario de configuración general es el núcleo) y sus pestañas componen patrones ya construidos: tipos de bloqueo como P6 (tabla de catálogo del nivel 3), espacios/grupos y periodos/bloqueos/disponibilidades/ausencias como listado + formulario (P1+P3) | UCE-REC-30 nombra siete gestiones; forzarlas a un megaformulario las modelaría mal y no hay patrón nuevo que justificar. La clasificación P3 del inventario (§2, §3) queda reservada al núcleo |
+| **A15** | La **fórmula de disponibilidad es una sola**, compartida por REC-U02, U03 y U04 (nota común en las tres specs); la calcula el backend, la UI nunca la reimplementa | UCE-REC-30 paso 9: «la agenda recalcula la disponibilidad considerando configuración, periodos, bloqueos, disponibilidad y ausencias». Tres fórmulas distintas serían tres defectos |
+| **A16** | La grilla de disponibilidad dentro de U02/U03/U04 es el componente P7 de REC-U01 en **modo selección** (bloques clickeables, sin acciones de gestión) | REC-20 paso 5 y REC-22 paso 5 dicen «grilla de disponibilidad horaria»; construir otra grilla duplicaría el patrón ya decidido (R1/§7) |
+| **A17** | En el bloqueo de REC-U01, si hay turnos activos en el período el diálogo los lista y «Confirmar Bloqueo» queda deshabilitado hasta que cada turno esté cancelado (REC-21) o reprogramado (REC-22) | Es la excepción del paso 6 de UCE-REC-08: «ofrece opciones para cancelar o reprogramar los turnos afectados antes de aplicar el bloqueo» |
+| **A18** | *(Supuesto aprobado por el owner, 2026-12-03)* Un turno con `reprogramaciones == 2` sólo puede reprogramarse con la confirmación explícita de un **Administrador**; si el operador es `bioquimico`, la acción final no se ejecuta desde su sesión | La excepción del paso 4 de UCE-REC-22 dice «requiere confirmación del Administrador»; leerla como «cualquiera que opere confirma» le quita el único contenido que tiene. Si el dueño la rechaza, la regla queda como advertencia + confirmación del operador |
+| **A19** | Registrar una ausencia recalcula la disponibilidad (postcondición de REC-30); qué pasa con los turnos ya agendados del profesional **no tiene secuencia** en el nivel 1: la pantalla no ofrece «ofrecer reagendación» y `ausencia_profesional.reprogramacion_aplicada` queda sin escritor | REC-30 paso 8 sólo dice «registra ausencias puntuales». Inventar la oferta de reagendación sería crear un flujo que el nivel 1 no tiene: **hueco G12 residuo, se reporta** |
+| **A20** | REC-U02 no ofrece selección de indicación médica | REC-20 paso 6 pide «fecha, horario disponible, tipo de análisis»; `turno.indicacion_medica_id` queda nulo en el alta manual. Un campo sin respaldo es invención |
+| **A21** | Los diálogos de cancelación (REC-U01) y la reprogramación (REC-U04) **no piden motivo** | REC-21 y REC-22 no nombran motivo en sus secuencias; `motivo_cancelacion`/`motivo_reprogramacion` existen en el nivel 3 (L100) pero ningún UCE de flujo manual los asigna. Las columnas quedan para el flujo del Agente IA (REC-01/02/03), donde tampoco se nombra aún |
+| **A22** | *(Supuesto aprobado por el owner, 2026-12-03)* Al crear un bloqueo por espacio o grupo en REC-U10, la pantalla advierte si el rango tiene turnos activos, aplicando la regla de REC-08 paso 6 | Silencio de REC-30: su excepción del paso 7 sólo declara el solapamiento con otros bloqueos. El supuesto protege al paciente agendado por el mismo motivo que REC-08; si el dueño lo rechaza, el bloqueo se crea igual y los turnos se resuelven a mano desde REC-U01 |
+
+### Nota compartida — cálculo de disponibilidad (REC-U02, REC-U03, REC-U04)
+
+La disponibilidad que muestran las tres pantallas **la calcula el backend** y es la
+misma fórmula en las tres (A15). Es la que declara UCE-REC-30 paso 9 y su postcondición:
+
+1. Franjas derivadas de `configuracion_agenda` (`dias_habiles`, horarios de mañana y
+   tarde, `duracion_turno`, `intervalo_entre_turnos`, `max_turnos_por_franja`).
+2. Menos los `periodo_inhabilitado` vigentes (REC-30 paso 6).
+3. Menos los `bloqueo_agenda` vigentes —globales, por espacio o por grupo
+   (REC-30 paso 7 y REC-08)—.
+4. Menos los turnos ya reservados en cada franja.
+5. Recortada por la disponibilidad semanal y las ausencias del profesional
+   (`disponibilidad_profesional`, `ausencia_profesional`, REC-30 paso 8).
+
+La UI consume el resultado (`GET /api/v1/agenda/disponibilidad`) y se limita a marcar
+los bloques libres como seleccionables (A16).
+
+**Tensión registrada (supuesto pendiente de aprobación, forma parte de A15)**: la capa
+de profesionales exige un profesional asignado, pero ningún UCE de alta manual elige
+profesional (`turno.profesional_id` es nulo al crear, decisión 5 del nivel 2). Supuesto
+de lane: en el alta manual la disponibilidad efectiva compone 1-4; la capa 5 se aplica
+cuando el turno tiene profesional asignado (reprogramación o asignación posterior,
+REC-30 paso 8). Si el dueño decide que el alta manual ya asigna profesional, la fórmula
+no cambia: cambia qué capa se evalúa en cada llamada.
+
+#### REC-U01 · Gestión de Agenda (grilla de turnos)
+
+- **Patrón**: P7
+- **Respaldo**: UCE-REC-06 pasos 1-4 (L1067-1078); UCE-REC-08 pasos 1-8 (L1112-1135);
+  UCE-REC-27 pasos 1-8 (L1136-1159); UCE-REC-15 secuencia Presente y Ausente
+  (L1293-1324); UCE-REC-20 paso 1 (L1437); UCE-REC-21 pasos 1-4 (L1462-1469);
+  UCE-REC-22 pasos 1-3 (L1490-1495); postcondición UC-REC-30 (L605); RF-01, RF-04
+- **Actor y permiso**: Bioquímico/Doctor o Administrador (precondición REC-06, L1072).
+  Bloquear, Desbloquear y la entrada a Configuración, sólo Administrador
+  (precondiciones REC-08 L1117, REC-27 L1141, REC-07 L1092). Backend: lectura con
+  `require_roles("bioquimico", "administrador")`; escrituras de agenda con
+  `require_roles("administrador")`
+- **Ruta y entrada**: Sidebar → Gestión de Agenda (`/agenda`)
+- **Zonas**: header con breadcrumb, selector de vista (diaria / semanal / mensual,
+  control de la misma pantalla) y acciones «Nuevo Turno» (abre REC-U02), «Nuevo Turno
+  Seriado» (abre REC-U03), «Configuración» (abre REC-U10, sólo administrador); barra de
+  filtros; grilla temporal P7; diálogos de asistencia, cancelación y bloqueo/desbloqueo
+
+**Datos por bloque** (nombre exacto del nivel 3)
+
+| Bloque | Campos | Origen |
+|---|---|---|
+| Turno | `fecha_hora`, `estado` (`confirmado` / `pendiente` / `cancelado` / `atendido` / `no_asistio`), paciente resuelto (`dni`, `nombre`, `apellido`) | `turno`, `paciente` (REC-06 paso 2: «bloques horarios ocupados y libres») |
+| Bloqueo | `fecha_inicio`-`fecha_fin`, `hora_inicio`-`hora_fin`, `motivo`; bloque marcado NO DISPONIBLE | `bloqueo_agenda` (REC-08 paso 7) |
+| Periodo inhabilitado | `fecha_inicio`-`fecha_fin`, `motivo`; franja mostrada como inhabilitada, no seleccionable | `periodo_inhabilitado` (REC-30 paso 6) |
+
+**Filtros** (REC-06 paso 4)
+
+| Filtro | Parámetro | Origen |
+|---|---|---|
+| DNI, coincidencia exacta y normalizada | `dni` | REC-06 paso 4 |
+| Estado del turno | `estado` ∈ `confirmado` \| `pendiente` \| `cancelado` \| `atendido` \| `no_asistio` | REC-06 paso 4; `turno.estado` (nivel 3 L99) |
+
+**Acciones sobre un bloque de turno**
+
+| Acción | Endpoint | Habilitada cuando | Efecto |
+|---|---|---|---|
+| Nuevo Turno | abre REC-U02 | siempre (rol de la pantalla) | REC-20 paso 1 |
+| Nuevo Turno Seriado | abre REC-U03 | siempre (rol de la pantalla) | REC-24 paso 1 |
+| Configuración | abre REC-U10 | rol `administrador` | REC-07 paso 1 |
+| Registrar Asistencia | `POST /api/v1/turnos/{id}/asistencia` | `estado == confirmado` y `fecha_hora` del día (precondición REC-15) | abre el diálogo (REC-15 paso 3) |
+| Cancelar Turno | `POST /api/v1/turnos/{id}/cancelar` | `estado ∈ confirmado / pendiente` (precondición REC-21) | abre el diálogo de confirmación (REC-21 paso 4) |
+| Reprogramar | abre REC-U04 | `estado ∈ confirmado / pendiente` (precondición REC-22) | REC-22 paso 3 |
+
+**Acciones de bloqueo** (sólo administrador)
+
+| Acción | Endpoint | Habilitada cuando | Efecto |
+|---|---|---|---|
+| Bloquear Día/Franja | `POST /api/v1/bloqueos-agenda` | — | diálogo: selección del día o rango (paso 3), día completo o franja (paso 4), motivo (paso 5); validación de turnos activos con A17 (paso 6) |
+| Desbloquear Día/Franja | `POST /api/v1/bloqueos-agenda/{id}/desbloquear` | sobre un bloqueo activo | diálogo de confirmación; si el rango no está bloqueado, el backend rechaza (REC-27 exc paso 6) |
+
+**Diálogo de asistencia** (REC-15; es un diálogo de REC-U01, decisión ya registrada en
+el feature doc —no una pantalla—)
+
+| Elemento | Origen |
+|---|---|
+| Opciones «Presente» / «Ausente» | REC-15 paso 3 |
+| Presente → estado `atendido` + `fecha_atencion` | paso 5 |
+| Con datos demográficos incompletos → abre REC-U05 en modo completar antes de continuar | paso 6 |
+| Ausente → motivo opcional (`motivo_inasistencia`), estado `no_asistio`, libera el bloque y dispara REC-04 | secuencia Ausente, pasos 3-6 |
+| Tras «Presente», habilita la entrada para iniciar la consulta | paso 8 (UC-DIAG-01, fuera de alcance de REC) |
+
+**Estados**
+
+| Estado | Qué se muestra |
+|---|---|
+| Vista sin turnos ni bloqueos | «No hay turnos en este período» (convenio del repo: REC-06 no declara vacío) |
+| Cargando | esqueleto de la grilla, nunca bloques inventados |
+| Error | «No se pudo cargar la agenda» + Reintentar |
+| Turno ya marcado | «Registrar Asistencia» oculta; si igual se dispara, `400` del backend (REC-15 exc paso 2) |
+| Cancelación abortada | no se modifica nada (REC-21 exc paso 5) |
+| Franja ocupada al confirmar | «El horario seleccionado ya no está disponible» + grilla actualizada (REC-20 exc paso 6) |
+| Sin permiso de bloqueo | acciones ocultas para no administrador (R2) |
+
+**Reglas y excepciones**
+
+| Regla | Clase | Origen | Dónde se aplica |
+|---|---|---|---|
+| Bloquear y desbloquear sólo Administrador | R2 | precondiciones REC-08 (L1117) y REC-27 (L1141) | `require_roles("administrador")` |
+| No se aplica un bloqueo con turnos activos sin resolverlos | R1 | REC-08 exc paso 6 (L1130) | backend `400` con la lista; diálogo A17 |
+| Desbloquear exige que el rango esté bloqueado | R1 | REC-27 exc paso 6 (L1154) | backend `400` |
+| Asistencia sólo sobre turno `confirmado` del día; un turno ya marcado no se vuelve a marcar | R1 | precondición REC-15 (L1296) + exc paso 2 (L1325) | backend `400` |
+| «Ausente» libera el bloque y dispara REC-04 | R1 | secuencia Ausente, pasos 5-6 (L1318-1321) | backend |
+| Cancelación exige confirmación; a menos de 24 h exige advertencia y confirmación adicional | R1 | REC-21 paso 4 + exc paso 2 (L1484) | diálogo + backend |
+| Reprogramar con `reprogramaciones == 2` exige Administrador | R1/R2 | REC-22 exc paso 4 (L1509); supuesto A18 | backend + advertencia en pantalla |
+| La asistencia, el bloqueo y el desbloqueo auditan | R1 | REC-15 paso 7; REC-08 paso 8; REC-27 paso 8 | backend |
+| La grilla refleja el recálculo de la disponibilidad | R1 | postcondición UC-REC-30 (L605) | backend |
+
+**Fuera de alcance**: iniciar la consulta (UC-DIAG-01, D4); la reasignación automática
+(REC-04, proceso del sistema); el alta de paciente por WhatsApp (REC-09); los bloqueos
+por espacio o grupo (viven en REC-U10, A13); el motivo de cancelación (A21).
+
+#### REC-U02 · Agendar turno manual (alta)
+
+- **Patrón**: P3, con la grilla P7 en modo selección (A16)
+- **Respaldo**: UCE-REC-20 pasos 2-12 (L1437-1456); RF-01; nota compartida de
+  disponibilidad (A15)
+- **Actor y permiso**: Bioquímico/Doctor o Administrador (precondición REC-20, L1436).
+  Backend: `require_roles("bioquimico", "administrador")`
+- **Ruta y entrada**: REC-U01 → «Nuevo Turno» (REC-20 paso 1); `/agenda/turnos/nuevo`
+- **Zonas**: header con título; zona 1 paciente (búsqueda por DNI); zona 2
+  disponibilidad (fecha + grilla en modo selección); zona 3 datos del turno (tipo de
+  análisis); acciones Confirmar Turno / Cancelar
+
+**Datos**
+
+| Zona | Campo | Obligatorio | Origen |
+|---|---|---|---|
+| Paciente | `dni` → resolución del paciente | sí | REC-20 pasos 2-4 |
+| Disponibilidad | `fecha` y franja (`fecha_hora`) | sí | REC-20 pasos 5-6 |
+| Turno | `tipo_analisis_id` | sí | REC-20 paso 6; `turno` (nivel 3 L93) |
+
+El selector de tipo de análisis se llena con `GET /api/v1/tipos-analisis` (T1 de
+`05-laboratorio-bioquimico.md`), no con una lista escrita en la pantalla. No se piden
+`profesional_id` ni `espacio_id` (se asignan después de agendar, decisión 5 del nivel 2)
+ni indicación médica (A20).
+
+**Acciones**
+
+| Acción | Endpoint | Habilitada cuando | Efecto |
+|---|---|---|---|
+| Buscar paciente | `GET /api/v1/pacientes?dni=` | DNI con formato válido | pasos 3-4; si no existe, ofrece abrir REC-U05 en modo alta (extensión UC-REC-16) y vuelve a esta pantalla al guardar |
+| Confirmar Turno | `POST /api/v1/turnos` | paciente resuelto + franja seleccionada + tipo de análisis | crea el turno `confirmado`; el backend notifica por WhatsApp, encola el recordatorio y audita (pasos 8-11); la pantalla muestra «Turno registrado exitosamente» (paso 12) y vuelve a REC-U01 |
+| Cancelar | — | siempre | vuelve sin escribir |
+
+**Estados**
+
+| Estado | Qué se muestra |
+|---|---|
+| DNI inexistente | «Paciente no encontrado» + acción Registrar Paciente (extensión UC-REC-16, exc paso 4) |
+| Franja ocupada al confirmar | «El horario seleccionado ya no está disponible» + grilla actualizada (exc paso 6) |
+| Error de campo | mensaje bajo el campo, del `400` con `campo` (R3) |
+| Guardando | botón deshabilitado, sin doble submit |
+| Error de red | «No se pudo conectar con el servidor» + Reintentar, nunca un error de validación |
+
+**Reglas y excepciones**
+
+| Regla | Clase | Origen | Dónde se aplica |
+|---|---|---|---|
+| Sólo bioquímico o administrador | R2 | precondición REC-20 | `require_roles` |
+| La disponibilidad es la fórmula compartida del backend | R1 | UCE-REC-30 paso 9; A15 | backend; la UI no calcula |
+| La franja se revalida al confirmar | R1 | REC-20 exc paso 6 (L1452) | backend con el mensaje textual |
+| El alta audita | R1 | REC-20 paso 11 (L1452) | backend |
+| La notificación WhatsApp y el recordatorio son efectos del backend | R1 | REC-20 pasos 9-10 | backend |
+| El DNI se normaliza antes de buscar | R3 | convención T4a (`limpiar_dni`) | backend |
+
+**Fuera de alcance**: el flujo WhatsApp (REC-01); la serie de turnos (REC-U03); elegir
+profesional o espacio.
+
+#### REC-U03 · Agendar serie de turnos
+
+- **Patrón**: P3 con grupo de campos repetible (una instancia de disponibilidad por
+  toma) + grilla P7 en modo selección (A16)
+- **Respaldo**: UCE-REC-24 pasos 1-8 (L1544-1570); RF-01; nota compartida de
+  disponibilidad (A15)
+- **Actor y permiso**: Bioquímico/Doctor o Administrador. Backend:
+  `require_roles("bioquimico", "administrador")`
+- **Ruta y entrada**: REC-U01 → «Nuevo Turno Seriado» (REC-24 paso 1);
+  `/agenda/turnos-seriados/nuevo`
+- **Zonas**: header; zona paciente + tipo de análisis; zona cantidad de tomas; zona de
+  selección por toma (lista de N tomas, cada una con su fecha y franja); acciones
+  Confirmar Serie / Cancelar
+
+**Datos**
+
+| Zona | Campo | Obligatorio | Origen |
+|---|---|---|---|
+| Paciente | `dni` → resolución | sí | REC-24 paso 2 |
+| Estudio | `tipo_analisis_id` | sí | REC-24 paso 2 |
+| Serie | cantidad de tomas (N) | sí | REC-24 paso 3 |
+| Por toma | `fecha` y franja de cada turno | sí | REC-24 paso 5 |
+
+La periodicidad del estudio la conoce el backend: el paso 4 («calcula la
+disponibilidad para cada toma según la periodicidad del estudio») no es una regla de la
+pantalla. La UI solicita por toma la fórmula compartida (A15) con la fecha sugerida por
+el backend y el usuario elige la franja. Los turnos se vinculan con `turno.serie_id`
+(nivel 3 L92): la agrupación es un valor compartido, no una entidad.
+
+**Acciones**
+
+| Acción | Endpoint | Habilitada cuando | Efecto |
+|---|---|---|---|
+| Confirmar Serie | `POST /api/v1/turnos-seriados` | paciente + tipo + N tomas con fecha y franja | crea los N turnos vinculados por `serie_id` (paso 6); el backend envía confirmación e indicaciones y audita (pasos 7-8); vuelve a REC-U01 |
+| Cancelar | — | siempre | vuelve sin escribir |
+
+**Estados**
+
+| Estado | Qué se muestra |
+|---|---|
+| Sin disponibilidad para alguna toma | informe del backend con la toma afectada; se solicita ajustar fechas (exc paso 4) |
+| Franja ocupada al confirmar | la serie **entera** se rechaza y se solicita una nueva selección (exc paso 6): no queda serie parcial |
+| Guardando | botón deshabilitado, sin doble submit |
+| Error de red | «No se pudo conectar con el servidor» + Reintentar |
+
+**Reglas y excepciones**
+
+| Regla | Clase | Origen | Dónde se aplica |
+|---|---|---|---|
+| Sólo bioquímico o administrador | R2 | precondición de la familia REC-20 | `require_roles` |
+| La serie es transaccional: se registra completa o no se registra | R1 | REC-24 exc paso 6 (L1567) | backend: una transacción |
+| El tipo de análisis debe requerir múltiples tomas | R1 | precondición REC-24 (L1548) | backend `400` |
+| La periodicidad y la disponibilidad por toma las calcula el backend | R1 | REC-24 paso 4 + A15 | backend |
+| El alta de la serie audita | R1 | REC-24 paso 8 (L1569) | backend |
+
+**Fuera de alcance**: la invocación desde UC-REC-01 (extend, WhatsApp, sin pantalla);
+elegir profesional o espacio.
+
+#### REC-U04 · Reprogramar turno
+
+- **Patrón**: P3, con la grilla P7 en modo selección (A16)
+- **Respaldo**: UCE-REC-22 pasos 3-13 (L1490-1517); RF-04; nota compartida de
+  disponibilidad (A15)
+- **Actor y permiso**: Bioquímico/Doctor o Administrador; con `reprogramaciones == 2`,
+  la confirmación final sólo la ejecuta un Administrador (A18, supuesto). Backend:
+  `require_roles("bioquimico", "administrador")` para iniciar;
+  `require_roles("administrador")` para el caso límite
+- **Ruta y entrada**: REC-U01 → seleccionar turno → «Reprogramar» (REC-22 paso 3);
+  `/agenda/turnos/:id/reprogramar`
+- **Zonas**: header con el turno en edición (paciente, `fecha_hora` actual,
+  `reprogramaciones`); grilla de disponibilidad en modo selección; acciones Confirmar
+  Reprogramación / Cancelar
+
+**Datos**
+
+| Elemento | Campo | Origen |
+|---|---|---|
+| Turno en edición | `fecha_hora` actual, paciente resuelto, `reprogramaciones` | `turno` (REC-22 paso 4) |
+| Nueva franja | `fecha_hora` nueva | REC-22 pasos 5-6 |
+
+No se pide motivo de reprogramación (A21): REC-22 no lo nombra en su secuencia.
+
+**Acciones**
+
+| Acción | Endpoint | Habilitada cuando | Efecto |
+|---|---|---|---|
+| Confirmar Reprogramación | `POST /api/v1/turnos/{id}/reprogramar` | nueva franja seleccionada; con `reprogramaciones == 2`, sesión de Administrador (A18) | actualiza `fecha_hora`, incrementa `reprogramaciones`, libera el bloque original, notifica WhatsApp y audita (pasos 8-12); muestra «Turno reprogramado exitosamente» (paso 13) y vuelve a REC-U01 |
+| Cancelar | — | siempre | vuelve a REC-U01 sin modificar el turno |
+
+**Estados**
+
+| Estado | Qué se muestra |
+|---|---|
+| Límite de reprogramaciones alcanzado | advertencia + confirmación adicional; si el operador no es Administrador, la acción final no se ejecuta (exc paso 4 + A18) |
+| Nueva franja ocupada | notificación y solicitud de una nueva selección (exc paso 7) |
+| Guardando | botón deshabilitado, sin doble submit |
+| Error de red | «No se pudo conectar con el servidor» + Reintentar |
+
+**Reglas y excepciones**
+
+| Regla | Clase | Origen | Dónde se aplica |
+|---|---|---|---|
+| Máximo 2 reprogramaciones previas; la tercera exige Administrador | R1/R2 | REC-22 paso 4 + exc paso 4 (L1509); supuesto A18 | backend + advertencia en pantalla |
+| La franja se revalida al confirmar | R1 | REC-22 exc paso 7 (L1513) | backend con mensaje |
+| El bloque original se libera y REC-04 se dispara | R1 | REC-22 pasos 9 y 11 (L1506-1508) | backend |
+| La reprogramación audita | R1 | REC-22 paso 12 (L1508) | backend |
+| La disponibilidad es la fórmula compartida | R1 | UCE-REC-30 paso 9; A15 | backend |
+
+**Fuera de alcance**: la reprogramación por WhatsApp (REC-03); la cancelación (REC-21,
+diálogo de REC-U01); el motivo (A21).
+
+#### REC-U10 · Configuración de Agenda
+
+- **Patrón**: P3 (núcleo) con pestañas que componen P1+P3 y una P6 (A14)
+- **Respaldo**: UCE-REC-07 pasos 1-9 (L1087-1111); UCE-REC-30 pasos 1-9 (L1612-1637);
+  RF-01, RF-04
+- **Actor y permiso**: `administrador` (precondiciones REC-07 L1092 y REC-30 L1617).
+  Backend: `require_roles("administrador")`
+- **Ruta y entrada**: Sidebar → Gestión de Agenda → Configuración (REC-07 paso 1);
+  REC-U01 → «Configuración»; `/agenda/configuracion`
+- **Zonas**: header con título y «Guardar Configuración» (pestaña General); pestañas:
+  General · Espacios · Tipos de bloqueo · Periodos inhabilitados · Bloqueos ·
+  Profesionales. Cada pestaña de listado usa el convenio del repo: vacío textual,
+  esqueleto al cargar, error con Reintentar.
+
+**Pestaña General** (REC-07 pasos 2-9; REC-30 pasos 2-3)
+
+| Campo | Columna | Origen |
+|---|---|---|
+| Días hábiles | `dias_habiles` | REC-07 paso 3 |
+| Horarios de mañana | `horario_inicio_manana` / `horario_fin_manana` | REC-07 paso 3 |
+| Horarios de tarde | `horario_inicio_tarde` / `horario_fin_tarde` | REC-07 paso 3 |
+| Duración del turno (min) | `duracion_turno` | REC-07 paso 4 |
+| Intervalo entre turnos (min) | `intervalo_entre_turnos` | REC-07 paso 4 |
+| Máximo de turnos por franja | `max_turnos_por_franja` | REC-07 paso 4 |
+
+`configuracion_agenda` es un singleton (nivel 3 L283-294): la pantalla carga el vigente
+y lo actualiza; `usuario_modificacion_id` y `fecha_modificacion` los escribe el backend.
+
+**Pestaña Espacios** (REC-30 paso 4): listado de `espacio_atencion` (`nombre`,
+`tipo_espacio`, `capacidad_paralela`, `grupo_espacio_id`, `descripcion`, `estado`) con
+alta y edición en formulario y baja lógica; `grupo_espacio` (`nombre`, `descripcion`) se
+gestiona en la misma pestaña. La pertenencia vive como FK en el espacio (nivel 3
+L253-273); un bloqueo por grupo la usa sin campo propio en el espacio.
+
+**Pestaña Tipos de bloqueo** (REC-30 paso 5): catálogo `tipo_bloqueo` (`nombre` único,
+`descripcion`) con alta, edición y baja lógica — la única pestaña que es un catálogo
+simple del nivel 3, por eso P6.
+
+**Pestaña Periodos inhabilitados** (REC-30 paso 6; REC-07 paso 5): listado de
+`periodo_inhabilitado` (`tipo_bloqueo_id`, `fecha_inicio`/`fecha_fin`,
+`hora_inicio`/`hora_fin` opcionales, `motivo`, `recurrencia` ∈ `ninguna` / `semanal` /
+`anual`, `estado`) con alta y edición.
+
+**Pestaña Bloqueos** (REC-30 paso 7): listado de `bloqueo_agenda` sobre `espacio_id` o
+`grupo_espacio_id` (`tipo_bloqueo_id`, rango de fechas, horas opcionales, `motivo`,
+`estado`) con alta, edición y baja lógica. El bloqueo de día/franja **sin** espacio no
+vive acá: es el de REC-U01 (A13). Los bloqueos con turnos activos en el rango advierten
+(A22, supuesto).
+
+**Pestaña Profesionales** (REC-30 paso 8): dos listados por profesional —
+`disponibilidad_profesional` (`dia_semana`, franjas de mañana y tarde,
+`max_turnos_por_franja`, `estado`) y `ausencia_profesional` (`fecha_inicio`/`fecha_fin`,
+horas opcionales, `motivo`, `estado`). El profesional se elige del listado de usuarios
+con rol `bioquimico` que tengan registro en `profesional` (`matricula`, nivel 3 L200).
+`reprogramacion_aplicada` no tiene escritor en la pantalla (A19, hueco G12 residuo).
+
+**Acciones** (por pestaña; endpoints propuestos que T4b confirma)
+
+| Acción | Endpoint | Efecto |
+|---|---|---|
+| Guardar Configuración | `PUT /api/v1/configuracion-agenda` | valida (REC-07 exc paso 7) y persiste; audita (paso 8); muestra «Configuración guardada exitosamente» (paso 9) |
+| Alta / edición / baja lógica de espacios, grupos, tipos de bloqueo, periodos, bloqueos, disponibilidades y ausencias | `POST` / `PATCH` / baja por recurso | cada cambio audita (REC-30 paso 9) y recalcula la disponibilidad (postcondición REC-30) |
+
+**Estados**
+
+| Estado | Qué se muestra |
+|---|---|
+| Error de campo | mensaje bajo el campo, del `400` con `campo` (R3); los cambios no se guardan (REC-07 exc paso 7) |
+| Solapamiento de periodos | aviso con los periodos que se solapan; el Administrador decide si mantiene ambos (REC-30 exc paso 6) |
+| Solapamiento de bloqueos | idem para bloqueos sobre el mismo espacio o grupo (REC-30 exc paso 7) |
+| Turnos activos al bloquear | aviso con los turnos afectados (A22, supuesto) |
+| Guardando | botón deshabilitado, sin doble submit |
+| Error | «No se pudo guardar la configuración» + Reintentar |
+
+**Reglas y excepciones**
+
+| Regla | Clase | Origen | Dónde se aplica |
+|---|---|---|---|
+| Sólo Administrador | R2 | precondiciones REC-07 (L1092) y REC-30 (L1617) | `require_roles("administrador")` |
+| Horarios inconsistentes o duración no positiva rechazan el guardado, por campo | R1 | REC-07 exc paso 7 (L1104) + REC-30 exc paso 3 (L1630) | backend `400` + `campo` |
+| Solapamiento de periodos y de bloqueos se informa y se puede mantener | R1 | REC-30 exc pasos 6 y 7 (L1631-1633) | backend + diálogo de decisión |
+| La baja de catálogos y reglas es lógica y conserva el histórico | R1 | postcondición REC-30 (los cambios quedan registrados) | backend |
+| Todo cambio audita | R1 | REC-07 paso 8; REC-30 paso 9 | backend |
+| Cada guardado recalcula la disponibilidad | R1 | postcondición UC-REC-30 (L605) | backend |
+
+**Fuera de alcance**: el bloqueo de día/franja del calendario (REC-U01, A13); la oferta
+de reagendación por ausencia (A19, hueco G12 residuo); el alta manual de lista de
+espera (REC-23, hueco G8 — esta pantalla no lo roza: la lista de espera no se gestiona
+acá).
+
+---
+
 ---
 
 ## Tasks
@@ -512,7 +921,7 @@ El selector de tipo de análisis se llena con `GET /tipos-analisis` (T1 de
 |---|---|---|---|---|
 | T1 | Enmienda del nivel 2/3 para REC: `lista_espera`, `turno.tipo_analisis_id` / `serie_id` / `motivo_inasistencia`, `profesional_id` y `espacio_id` nullable, `indicacion_medica.tipo_analisis_id` obligatorio, obligatoriedad de `paciente` | S11 | inline (integrador) | ✅ (L2) |
 | T2 | Migración aditiva + modelos SQLAlchemy de la enmienda, con test de fidelidad contra el nivel 3 | S11 | delegated | ✅ (L3, integrada en `580232f`) |
-| T3 | Diseño paso 3: especificación de las 11 pantallas con la plantilla del plan | S1-S10 | — | ⏳ (L4: REC-U05, U06 y U07 especificadas) |
+| T3 | Diseño paso 3: especificación de las 11 pantallas con la plantilla del plan | S1-S10 | — | ✅ (L9: las 11 especificadas; agenda aprobada por el owner 2026-12-03) |
 | T4a | Backend REC de pacientes y lista de espera: REC-16/17/18/19, S-01 y REC-28/29 | S5, S8 | delegated (carril `feat/rec-t4-pacientes`) | ✅ (L5, integrada en `f2076ea`) |
 | T4b | Backend REC de agenda, turnos y asistencia | S6, S7, S9 | — | ⏳ bloqueada por G10-G12 |
 | T5 | Pantallas REC: P1 (REC-U06) y P3 (REC-U05) primero, después las demás instancias | S1-S10 | — | ✅ REC-U05, U06, U07, U08, U09 y U11 (L6, L7) |
@@ -837,3 +1246,19 @@ REC-13 paso 1 dicen «módulo de Indicaciones Médicas» y el prototipo no lo te
 **Estado de REC**: **6 de 11 pantallas** implementadas (U05, U06, U07, U08, U09, U11). Las cinco
 restantes (U01-U04, U10) son la agenda, bloqueada por G10-G12 y por la prohibición de editar
 los niveles 1-3 desde este repo (A-09).
+
+### L9 — Paso 3 cerrado: agenda especificada y aprobada (2026-12-03)
+
+El owner revisó el draft de las cinco pantallas de agenda (`odd/design/rec-draft.md` §8,
+mergeado como `abe3114`) y aprobó: «Specs de draft revisadas y aprobadas». Con esa
+aprobación quedan ratificados los supuestos **A15** (fórmula de disponibilidad única en
+backend; la capa de profesionales aplica cuando el turno tiene profesional asignado),
+**A18** (la tercera reprogramación exige Administrador) y **A22** (un bloqueo con turnos
+activos advierte antes de confirmar).
+
+Merge de las especificaciones a `## Screens`: las once pantallas del inventario quedan
+especificadas; **T3 completa**. Corrección del integrador sobre el draft: **G7** afirmaba
+`turno.profesional_id` «obligatorio» — texto viejo; la enmienda de T1/T2 ya lo había hecho
+nullable. El fondo del hueco sigue vigente (ningún UCE asigna profesional al turno) y
+confluye en la decisión de perfil profesional que el owner tiene pendiente. Quedan abiertos:
+**G12-residuo** (ausencia no dispara reagendación) y **G8** (alta manual en lista de espera).
