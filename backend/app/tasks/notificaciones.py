@@ -22,7 +22,10 @@ import uuid
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
-from app.models.clinical import AnalisisMicologico
+from app.models.access import Profesional
+from app.models.clinical import AnalisisMicologico, Otp
+from app.models.enums import AccionAuditoria
+from app.services.audit import registrar_auditoria
 from app.services.notificaciones import enviar_whatsapp
 from app.services.otp import emitir_otp, otp_vigente
 from app.worker import celery_app
@@ -31,6 +34,43 @@ logger = logging.getLogger(__name__)
 
 #: Seconds before the first retry; doubles on every attempt (60, 120, 240...).
 ESPERA_INICIAL = 60
+
+MODULO = "analisis"
+
+
+def _registrar_fallo_de_entrega(
+    db: Session, analisis: AnalisisMicologico, fila: Otp, motivo: str
+) -> None:
+    """Persist one delivery failure as an immutable audit row (C2, A18).
+
+    Level 3 keeps ``auditoria.usuario_id`` NOT NULL and a Celery task has
+    no user: following A18, the row references the validating biochemist,
+    the owner of the emission chain. The action catalog has no
+    «fallo de entrega»; ``consultar`` never claims a delivery that did
+    not happen. The caller owns the transaction.
+    """
+    validador = (
+        db.get(Profesional, analisis.profesional_validador_id)
+        if analisis.profesional_validador_id
+        else None
+    )
+    if validador is None:
+        # Nothing to reference: level 3 forbids a row without an actor.
+        logger.error(
+            "Fallo de entrega del análisis %s sin validador para auditar: %s",
+            analisis.id,
+            motivo,
+        )
+        return
+    registrar_auditoria(
+        db,
+        usuario_id=validador.usuario_id,
+        modulo=MODULO,
+        accion=AccionAuditoria.CONSULTAR,
+        entidad_afectada="Otp",
+        entidad_id=fila.id,
+        cambios=[("notificacion", None, motivo)],
+    )
 
 
 @celery_app.task(
@@ -65,6 +105,17 @@ def enviar_notificacion(
                 analisis_id,
                 otp_id,
             )
+            fila = session.get(Otp, uuid.UUID(otp_id))
+            if fila is not None:
+                _registrar_fallo_de_entrega(
+                    session,
+                    analisis,
+                    fila,
+                    "reemplazado antes de la entrega: el reintento no envió "
+                    "el código, que ya no era el vigente",
+                )
+                if propia:
+                    session.commit()
             return
         # A2 stores only the SHA-256 of the code, so the plaintext is
         # unrecoverable: the delivery renews the token (truncating the
@@ -83,6 +134,15 @@ def enviar_notificacion(
                     analisis_id,
                     otp_id,
                 )
+                _registrar_fallo_de_entrega(
+                    session,
+                    analisis,
+                    vigente,
+                    "agotados los reintentos: el token sigue vigente sin "
+                    "entregarse al paciente",
+                )
+                if propia:
+                    session.commit()
                 return
             espera = ESPERA_INICIAL * (2**self.request.retries)
             raise self.retry(exc=exc, countdown=espera) from exc
