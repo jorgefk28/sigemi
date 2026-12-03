@@ -263,3 +263,131 @@ class BloqueoAgendaUpdate(BaseModel):
 
 class BloqueoAgendaList(Paginacion):
     items: list[BloqueoAgendaRead]
+
+
+class FranjaDisponible(BaseModel):
+    """One bookable slot of the shared availability formula (A15)."""
+
+    fecha_hora: datetime
+    hora_inicio: time
+    hora_fin: time
+    banda: str
+    capacidad: int
+    reservados: int
+    disponible: bool
+    motivo: str | None
+
+
+class DisponibilidadDiaRead(BaseModel):
+    """The availability of one day, as the three booking screens consume it."""
+
+    fecha: date
+    dia_semana: str
+    habilitado: bool
+    franjas: list[FranjaDisponible]
+    motivo: str | None
+
+
+class ProfesionalRead(BaseModel):
+    """A professional (level 3 ``profesional``), resolved for the selector."""
+
+    id: uuid.UUID
+    usuario_id: uuid.UUID
+    usuario_nombre: str
+    usuario_apellido: str
+    matricula: str
+    especialidad: str | None
+    estado: str
+
+
+class ProfesionalList(Paginacion):
+    items: list[ProfesionalRead]
+
+
+class DisponibilidadProfesionalRead(BaseModel):
+    """A professional's weekly availability (level 3)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    profesional_id: uuid.UUID
+    dia_semana: str
+    horario_inicio_manana: time | None
+    horario_fin_manana: time | None
+    horario_inicio_tarde: time | None
+    horario_fin_tarde: time | None
+    max_turnos_por_franja: int
+    estado: str
+
+
+class DisponibilidadProfesionalCreate(BaseModel):
+    """Payload for a new weekly availability row (UCE-REC-30 paso 8)."""
+
+    profesional_id: uuid.UUID
+    dia_semana: str
+    horario_inicio_manana: time | None = None
+    horario_fin_manana: time | None = None
+    horario_inicio_tarde: time | None = None
+    horario_fin_tarde: time | None = None
+    max_turnos_por_franja: int = 1
+
+
+class DisponibilidadProfesionalUpdate(BaseModel):
+    """Partial modification of a weekly availability row."""
+
+    dia_semana: str | None = None
+    horario_inicio_manana: time | None = None
+    horario_fin_manana: time | None = None
+    horario_inicio_tarde: time | None = None
+    horario_fin_tarde: time | None = None
+    max_turnos_por_franja: int | None = None
+
+
+class DisponibilidadProfesionalList(Paginacion):
+    items: list[DisponibilidadProfesionalRead]
+
+
+class AusenciaProfesionalRead(BaseModel):
+    """A recorded absence (level 3 ``ausencia_profesional``).
+
+    ``reprogramacion_aplicada`` is exposed read-only: no screen writes it
+    (assumption A19, residual gap G12).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    profesional_id: uuid.UUID
+    usuario_id: uuid.UUID
+    fecha_inicio: date
+    fecha_fin: date
+    hora_inicio: time | None
+    hora_fin: time | None
+    motivo: str
+    reprogramacion_aplicada: bool
+    estado: str
+
+
+class AusenciaProfesionalCreate(BaseModel):
+    """Payload for a new absence (UCE-REC-30 paso 8)."""
+
+    profesional_id: uuid.UUID
+    fecha_inicio: date
+    fecha_fin: date
+    hora_inicio: time | None = None
+    hora_fin: time | None = None
+    motivo: str
+
+
+class AusenciaProfesionalUpdate(BaseModel):
+    """Partial modification of an absence."""
+
+    fecha_inicio: date | None = None
+    fecha_fin: date | None = None
+    hora_inicio: time | None = None
+    hora_fin: time | None = None
+    motivo: str | None = None
+
+
+class AusenciaProfesionalList(Paginacion):
+    items: list[AusenciaProfesionalRead]
