@@ -391,3 +391,111 @@ class AusenciaProfesionalUpdate(BaseModel):
 
 class AusenciaProfesionalList(Paginacion):
     items: list[AusenciaProfesionalRead]
+
+
+class TurnoRead(BaseModel):
+    """An appointment as exposed by the API, with patient and type resolved.
+
+    ``datos_incompletos`` feeds REC-15 paso 6: the attendance dialog opens the
+    patient form in "completar" mode when the demographic record is missing
+    fields. It is derived, never stored.
+    """
+
+    id: uuid.UUID
+    paciente_id: uuid.UUID
+    paciente_dni: str
+    paciente_nombre: str
+    paciente_apellido: str
+    datos_incompletos: bool
+    indicacion_medica_id: uuid.UUID | None
+    tipo_analisis_id: uuid.UUID | None
+    tipo_analisis_nombre: str | None
+    serie_id: uuid.UUID | None
+    profesional_id: uuid.UUID | None
+    espacio_id: uuid.UUID | None
+    fecha_hora: datetime
+    telefono_contacto: str
+    estado: str
+    reprogramaciones: int
+    motivo_cancelacion: str | None
+    motivo_reprogramacion: str | None
+    motivo_inasistencia: str | None
+    fecha_creacion: datetime
+    fecha_atencion: datetime | None
+
+
+class TurnoList(Paginacion):
+    items: list[TurnoRead]
+
+
+class TurnoCreate(BaseModel):
+    """Payload of the manual booking (UCE-REC-20 pasos 2-7).
+
+    Exactly one of ``paciente_id`` (already resolved by REC-U02's search) or
+    ``dni`` (resolved here, normalizing with ``limpiar_dni``) is required.
+    ``profesional_id`` and ``espacio_id`` are not accepted: they are assigned
+    after booking (level-2 decision 5).
+    """
+
+    paciente_id: uuid.UUID | None = None
+    dni: str | None = None
+    fecha_hora: datetime
+    tipo_analisis_id: uuid.UUID
+
+
+class SerieCreate(BaseModel):
+    """Payload of the series booking (UCE-REC-24 pasos 2-6)."""
+
+    paciente_id: uuid.UUID | None = None
+    dni: str | None = None
+    tipo_analisis_id: uuid.UUID
+    fechas_hora: list[datetime]
+
+
+class SerieRead(BaseModel):
+    """The created series: its shared ``serie_id`` and its appointments."""
+
+    serie_id: uuid.UUID
+    items: list[TurnoRead]
+
+
+class CancelarTurno(BaseModel):
+    """Cancellation payload (UCE-REC-21).
+
+    ``confirmar_fuera_de_plazo`` carries the extra confirmation the UCE asks
+    for when the appointment is less than 24 hours away (excepción del paso 2).
+    No motive is accepted: REC-21 does not name one (A21).
+    """
+
+    confirmar_fuera_de_plazo: bool = False
+
+
+class ReprogramarTurno(BaseModel):
+    """Rescheduling payload (UCE-REC-22 pasos 5-6): only the new slot.
+
+    No motive: REC-22 does not name one (A21).
+    """
+
+    fecha_hora: datetime
+
+
+class AsistenciaTurno(BaseModel):
+    """Attendance payload (UCE-REC-15 paso 3 y secuencia Ausente)."""
+
+    presente: bool
+    motivo: str | None = None
+
+
+class CalendarioRead(BaseModel):
+    """Everything REC-U01's grid renders for a date range.
+
+    A pure ``{items,total,limit,offset}`` envelope cannot carry the blocks and
+    periods that the grid draws next to the appointments, so the calendar has
+    its own bounded shape; the filtered listing keeps the standard envelope.
+    """
+
+    desde: date
+    hasta: date
+    turnos: list[TurnoRead]
+    bloqueos: list[BloqueoAgendaRead]
+    periodos: list[PeriodoInhabilitadoRead]
