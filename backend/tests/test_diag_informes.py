@@ -293,6 +293,13 @@ def test_validar_audita_el_informe_y_el_otp(
     assert por_otp[0].accion == "crear"
     assert por_otp[0].usuario_id == bioquimico.id
 
+    # Level 1 §2.9.3: the emission audit rows also carry date/time and the
+    # originating IP, so the whole delivery chain stays traceable.
+    assert por_informe[0].fecha_hora is not None
+    assert por_informe[0].direccion_ip == "testclient"
+    assert por_otp[0].fecha_hora is not None
+    assert por_otp[0].direccion_ip == "testclient"
+
 
 def test_un_segundo_validar_no_duplica_el_informe(
     client: TestClient,
