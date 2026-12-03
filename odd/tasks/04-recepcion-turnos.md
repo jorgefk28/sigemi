@@ -1365,3 +1365,50 @@ edición en docs es sólo este `## Log`).
 
 **Próximo paso**: T5 de las cinco pantallas de agenda (REC-U01, U02, U03, U04, U10) sobre
 estos contratos, empezando por REC-U01 (P7), que es la que fija la grilla.
+
+### L11 — Alineación del contrato con el cliente de las pantallas (2026-12-03)
+
+**Por qué**: la lane de pantallas (`feat/rec-t5-agenda-pantallas`) ya escribió
+`frontend/src/api/agenda.ts` contra el contrato **propuesto** de `## Screens`. Donde el
+contrato propuesto y el nivel 1 no se contradicen, T4b se adapta: entregar una forma
+distinta obligaría al integrador a reconciliar diez endpoints a mano, y la spec dice que
+T4b implementa el contrato y registra acá cualquier cambio.
+
+**Correcciones de contrato aplicadas** (reemplazan lo que L10 describía):
+
+| Antes (L10) | Ahora | Motivo |
+|---|---|---|
+| `GET /agenda/calendario` → `{desde,hasta,turnos,bloqueos,periodos}` | `GET /agenda?desde&hasta&dni&estado` → `{turnos,bloqueos,periodos}` | La grilla filtra por DNI y estado (REC-06 paso 4) y el cliente no envía `desde/hasta` en el cuerpo de la respuesta |
+| `GET /agenda/disponibilidad?fecha` → `{franjas:[...]}` | `GET /agenda/disponibilidad?desde&hasta` → `{items:[{fecha,hora_inicio,hora_fin,cupos,...}]}` | Las tres pantallas piden una ventana, no un día; `cupos = 0` es lo que las vuelve no seleccionables (A16) |
+| `POST /turnos/{id}/asistencia` `{presente, motivo}` | `{asistencia:"presente"\|"ausente", motivo_inasistencia}` | Nombre del campo del cliente; el fondo de REC-15 no cambia |
+| `POST /turnos/{id}/cancelar` con cuerpo obligatorio | cuerpo **opcional** (`confirmar_fuera_de_plazo`) | El cliente cancela sin body; la regla de las 24 h sigue vigente y responde `400` cuando corresponde |
+| `POST /turnos-seriados` `{fechas_hora:[...]}` → `{serie_id,items}` | `{tomas:[{fecha_hora}]}` → `{serie_id,turnos}` | Forma del cliente; sigue siendo una transacción |
+| `/disponibilidades-profesionales`, `/ausencias-profesionales` planos | `/profesionales/{id}/disponibilidades` y `/profesionales/{id}/ausencias` (el `profesional_id` sale del path) | Forma del cliente para la pestaña Profesionales |
+| `ProfesionalRead.usuario_nombre/apellido` | `nombre`/`apellido` | Selector del cliente |
+| `bloqueo` sólo `/desbloquear` | `/desbloquear` **y** `/baja` | REC-27 (calendario) y REC-30 paso 7 (configuración) nombran la misma transición con dos verbos |
+| `TurnoRead` sin nivel de registro | `paciente_nivel_registro` (+ `datos_incompletos`) | REC-15 paso 6 sin segunda request |
+
+**Rutas del cliente que el backend no expone, y por qué** (cruce programático contra el
+OpenAPI con los seis módulos montados: **27 de 30** rutas del cliente resuelven):
+
+1. `GET /agenda/plan-serie` — pide «la periodicidad del estudio», que el nivel 3 no
+   declara en ninguna columna. Devolver fechas sugeridas sería inventar la regla; la
+   pantalla ya deja elegir cada toma (REC-24 paso 5). **Hueco reportado.**
+2. `POST /grupos-espacio/{id}/baja` — `grupo_espacio` no tiene `estado` en el nivel 3.
+3. `POST /tipos-bloqueo/{id}/baja` — `tipo_bloqueo` no tiene `estado` en el nivel 3.
+
+Los tres quedan para una enmienda del nivel 3; el cliente los asume y por eso su pantalla
+mostrará `estado` indefinido en esas dos pestañas hasta que se resuelva.
+
+**Evidencia observada**
+
+- `pytest` → **618 passed, 1 warning**, exit 0 (baseline 557; 61 tests nuevos: 40 en
+  `test_rec_agenda.py`, 21 en `test_rec_turnos.py`). `ruff check .` → `All checks passed!`;
+  `ruff format --check .` → `107 files already formatted`.
+- Cruce de contrato: `frontend/src/api/agenda.ts` (rama de pantallas) contra el OpenAPI
+  montado → 27/30 rutas OK, y las 3 restantes son exactamente los huecos de arriba.
+- Sonda en vivo con el contrato final (uvicorn `127.0.0.1:8032`, base del carril):
+  **11 de 11 OK**, incluida la ventana `/agenda`, `items/cupos` de disponibilidad y el
+  alta de serie con `tomas`/`turnos`. Residuo borrado: **0** filas.
+- `router.py` sigue sin tocarse; los seis módulos y el total de **40 endpoints** quedan
+  para que el integrador los cablee y mueva la fila T4b de `## Tasks`.
