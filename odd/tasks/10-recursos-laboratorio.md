@@ -416,14 +416,14 @@ rediseño.
 
 | ID | Tarea | Specs | Ruta | Estado |
 |---|---|---|---|---|
-| T1 | Backend catálogos LAB: `categorias-insumos`, `ubicaciones-almacenamiento` y CRUD de `insumos` con baja lógica | S4, S8 | `app/api/v1/inventario.py` (nuevo) + `app/schemas/` + `app/services/` | ⏳ |
-| T2 | Backend de movimientos: ingreso de lote, retiro FEFO, devolución referenciada y trazabilidad con export CSV | S1, S2, S5, S7 | idem | ⏳ |
-| T3 | Backend de alertas y umbrales: `PATCH /insumos/{id}/umbrales` + `GET /insumos/alertas` | S6, S10 | idem | ⏳ |
-| T4 | Backend del reporte de inventario: tipo `inventario` en `/reportes` (sale de `TIPOS_PENDIENTES`), persistencia `reporte_inventario` + auditoría, export CSV/PDF | S9 | `app/api/v1/reportes.py` (extensión) | ⏳ |
+| T1 | Backend catálogos LAB: `categorias-insumos`, `ubicaciones-almacenamiento` y CRUD de `insumos` con baja lógica | S4, S8 | `app/api/v1/inventario.py` (nuevo) + `app/schemas/` + `app/services/` | ✅ (lane backend: `categorias_insumos.py`, `ubicaciones.py`, `insumos.py`) |
+| T2 | Backend de movimientos: ingreso de lote, retiro FEFO, devolución referenciada y trazabilidad con export CSV | S1, S2, S5, S7 | idem | ✅ (lane backend) |
+| T3 | Backend de alertas y umbrales: `PATCH /insumos/{id}/umbrales` + `GET /insumos/alertas` | S6, S10 | idem | ✅ (lane backend) |
+| T4 | Backend del reporte de inventario: tipo `inventario` en `/reportes` (sale de `TIPOS_PENDIENTES`), persistencia `reporte_inventario` + auditoría, export CSV/PDF | S9 | `app/api/v1/reportes.py` (extensión) | ✅ (lane backend, autorizada por el integrador) |
 | T5 | Pantallas P1/P2: LAB-U01, LAB-U02, LAB-U09, LAB-U12 | S3, S5, S10 | `frontend/src/features/inventario/` | ✅ |
 | T6 | Pantallas P3: LAB-U04, LAB-U05, LAB-U06, LAB-U07, LAB-U08 | S1, S2, S4, S6, S7 | idem | ✅ |
 | T7 | Pantallas P6: LAB-U10, LAB-U11 | S8 | idem | ✅ |
-| T8 | Costura con REP: habilitar tipo «Inventario» en REP-U01 y cablear la tarjeta «Alertas de stock» de REP-U02 al endpoint real | S9, S10 | `features/reportes/`, `features/dashboard/` (superficie de la feature 06) | ◐ tarjeta REP-U02 cableada; tipo `inventario` de REP-U01 depende de T4 (backend) y del integrador |
+| T8 | Costura con REP: habilitar tipo «Inventario» en REP-U01 y cablear la tarjeta «Alertas de stock» de REP-U02 al endpoint real | S9, S10 | `features/reportes/`, `features/dashboard/` (superficie de la feature 06) | ◐ tarjeta REP-U02 cableada; el tipo `inventario` de REP-U01 ya tiene backend (T4 ✅) y queda del lado de la feature 06 |
 
 **Entrega de pantallas (2026-12-03, rama `feat/lab-fase1-pantallas`)**: las 12 pantallas viven en
 `frontend/src/screens/sigemi/` — no en `frontend/src/features/inventario/` — porque así las
@@ -541,3 +541,209 @@ hard-codeada; REP-U01 tipo `inventario` queda pendiente de T4 (backend) y del in
   paso 5 de UCE-LAB-06); el nombre único se valida en el servicio y además en la UI.
 - **Export de trazabilidad** por `GET /movimientos-inventario/exportar` (CSV con BOM y `;`), sin
   persistir `reporte_inventario` (A9).
+
+---
+
+---
+
+### L5 — Backend T1: catálogos LAB y CRUD de insumos (lane backend, 2026-12-03)
+
+Rama `feat/lab-fase1-backend`, base propia `sigemi_labbe` (alembic head, sin migraciones
+nuevas — el esquema nivel 3 ya estaba completo). Entregado S8, S3 y S4: routers nuevos
+`app/api/v1/categorias_insumos.py`, `ubicaciones.py`, `insumos.py` (nombres libres
+autorizados; NO se tocó `catalogos.py` — las categorías de insumos viven en su propio
+módulo con ruta A8), más `app/schemas/insumos.py`, `app/schemas/movimientos.py` (esquemas
+de toda la fase 1), `app/services/insumos.py` y `app/services/alertas.py`.
+
+Decisiones congeladas al implementar (todas derivadas de S3/S4/S8 y D2b, sin reglas
+nuevas): stock siempre derivado en lectura como Σ `lote.cantidad_actual`; el detalle
+(`/insumos/{id}`) expone por lote `vencido`/`seleccionable` derivados en lectura y
+`lote_sugerido` FEFO (RF-18), con los lotes vencidos no seleccionables (D2b);
+`PATCH /insumos/{id}` no acepta `estado` (la baja lógica es la única transición, patrón
+del catálogo clínico, sin reactivación — nivel 1 silente); unicidad de nombre
+case-insensitive en servicio (A5), y referencias FK inexistentes en body → `400` +
+`campo` (precedente `analisis.py`).
+
+Nota para la lane de pantallas: las cantidades viajan como string decimal JSON
+(`"2.50"`, serialización pydantic de `Decimal`/NUMERIC) — sin pérdida de precisión, el
+SPA debe parsearlas.
+
+Costura pendiente del integrador: `router.py` aún no incluye los cuatro módulos LAB;
+los tests los montan transitoriamente con un guard idempotente (`_montar_rutas_lab`)
+que se vuelve no-op cuando la costura real exista. Módulos a incluir:
+`insumos`, `categorias_insumos`, `ubicaciones`, `movimientos`.
+
+Verificación: `.venv/bin/python -m pytest tests/test_lab_catalogos.py
+tests/test_lab_insumos.py` → 21 passed; `ruff check .` y `ruff format --check .` en
+verde desde `backend/`.
+
+---
+
+### L6 — Backend T3: umbrales y alertas RF-09 (lane backend, 2026-12-03)
+
+Entregado S6 y S10: `PATCH /api/v1/insumos/{id}/umbrales` (valida > 0 con `campo`,
+404 para insumo inexistente, audita `modificar`) y `GET /api/v1/insumos/alertas`
+(lectura para tres roles, `{items,total,limit,offset}`, sin auditoría ni escritura).
+
+Lectura congelada de «dentro de `dias_alerta_vencimiento`» (S10 criterio 1): la
+ventana de vencimiento **no tiene cota inferior** — un lote ya vencido con stock es el
+caso extremo de la misma alerta y viaja con `vencido: true`; ocultarlo dejaría stock
+inutilizable invisible (D2b lo hizo no seleccionable, no invisible). La alerta de
+stock es Σ `lote.cantidad_actual` ≤ `umbral_minimo` e incluye el agotado (un insumo
+sin lotes está bajo su mínimo). Ambas alertas se calculan sólo sobre insumos
+**activos** (postcondición LAB-06: el desactivado no compra ni se dispone). El feed
+ordena vencimientos por urgencia creciente y después stocks por nombre, con paginación
+sobre el feed mezclado. Si el owner prefiere la ventana estrictamente futura
+(`hoy ≤ vencimiento ≤ hoy + días`), es un cambio de una línea en
+`services/alertas.py`.
+
+Verificación: `pytest tests/test_lab_alertas.py` → 9 passed; ruff check/format en
+verde.
+
+---
+
+### L7 — Backend T2: movimientos con FEFO, A2/D2b/A3/A4/A1 (lane backend, 2026-12-03)
+
+Entregado S1, S2, S5 y S7 sobre `app/api/v1/movimientos.py` +
+`app/services/movimientos.py`:
+
+- `POST /movimientos-inventario/ingresos` (sólo administrador): crea o refuerza el
+  lote y registra el movimiento en la misma transacción, auditando `crear` lote +
+  `crear` movimiento (paso 7). Insumo inexistente → `400 campo="insumo_id"` con el
+  texto que ofrece UC-LAB-06 (excepción paso 3); cantidad ≤ 0 y ubicación inexistente
+  con su `campo`. Lote repetido: **D2c** — mismo vencimiento suma `cantidad_actual` y
+  `cantidad_inicial` (audita `modificar` sobre el lote); distinto vencimiento → `400
+  campo="numero_lote"`.
+- `POST /movimientos-inventario/retiros` (tres roles): sugiere FEFO en el detalle del
+  insumo, valida suficiencia contra el lote elegido (A3), rechaza lote vencido (D2b) e
+  insumo inactivo, exige exactamente un destino (análisis o práctica), y devuelve
+  `alertas` del paso 6 sin bloquear.
+- `POST /movimientos-inventario/devoluciones` (tres roles): cantidad ≤ saldo
+  devolvible, `devolucion_referencia_id` al retiro, incremento del lote e `aviso =
+  "Vencido — no utilizable"` cuando el lote ya venció (A1, sin columna nueva). Hereda
+  ubicación y destino del retiro (no se re-declaran).
+- `GET /movimientos-inventario` (tres roles): tabla cronológica descendente con las
+  columnas de la postcondición + `devolucion_referencia_id`; filtros `insumo_id`,
+  `tipo_movimiento`, `usuario_id`, `fecha_desde`/`fecha_hasta`; rango invertido → `400`
+  (excepción paso 2). `GET /movimientos-inventario/retiros` alimenta el selector de
+  LAB-U08 con `saldo_devolvible` y `lote_vencido`.
+- `GET /movimientos-inventario/exportar`: CSV `;` + BOM UTF-8, sin persistir reporte
+  (A9) y sin auditar.
+
+**A4 aplicado en escrituras**: `lote.estado` se recalcula en cada write (`agotado` a
+cero, `vencido` si ya venció al escribir, `activo` al volver a tener stock por una
+devolución). Las alertas y el FEFO siguen leyendo las fechas, nunca esa columna.
+
+Asunción registrada (nueva, mínimo alcance): el retiro exige **exactamente uno** de
+`analisis_id` / `practica_educativa`. El paso 2 dice «el análisis o práctica de
+destino» y el nivel 3 admite ambos nulos; aceptar ninguno dejaría movimientos sin
+trazabilidad de destino, que es lo que UC-LAB-07 pide mostrar. Si el owner prefiere
+permitir retiros sin destino declarado, es quitar una guarda en
+`registrar_retiro`.
+
+Verificación: `pytest tests/test_lab_movimientos.py` → 25 passed; suite completa
+`pytest -q` → 612 passed, exit 0; ruff check/format en verde.
+
+---
+
+### L8 — Backend T4: servicio del reporte de inventario (lane backend, 2026-12-03)
+
+`app/services/insumos_reporte.py` implementa S9 completo salvo el ruteo:
+contenido de las cuatro secciones (stock actual, movimientos del período, bajo
+umbral, próximos a vencer), render CSV (`;` + BOM) y PDF (`fpdf2`), rechazo de
+formato inválido y rango invertido con `campo`, `SinDatosDeReporte` cuando el
+período no tiene nada (excepción paso 4), y export que **persiste**
+`reporte_inventario` + audita `crear` (paso 6, distinto del reporte clínico).
+
+Storage: `_dir_reportes()` resuelve `settings.reportes_dir` si el integrador
+agrega el setting (G5) y cae a `backend/storage/reportes` mientras no exista
+(getattr, sin acoplar `config.py`). `backend/storage/` ya está en `.gitignore`,
+así que los archivos no ensucian el change.
+
+**Fuera de mi superficie**: `app/api/v1/reportes.py` (feature 06 del integrador).
+La costura es corta y aditiva: al pedir `tipo == "inventario"`, el preview llama
+`resumen()` y el export llama `generar_reporte()`; el resto del generador clínico
+no cambia. Consulta enviada al integrador; T4 queda 🟡 hasta esa costura. Si el
+integrador prefiere hacerlo él, todo el contrato ya está fijado por estos tests.
+
+Verificación: `pytest tests/test_lab_reporte.py` → 7 passed; ruff check/format
+en verde.
+
+---
+
+### L9 — Alineación con el contrato congelado por la lane de pantallas (2026-12-03)
+
+La lane `feat/lab-fase1-pantallas` ya publicó su cliente (`frontend/src/api/
+insumos.ts`) contra A8 y fijó la forma exacta de los payloads/respuestas. El
+backend se ajustó para ser un superset que satisface ambos contratos, sin
+cambiar ninguna regla de nivel 1:
+
+- **Una sola escritura de movimientos**: `POST /movimientos-inventario` con cuerpo
+  discriminado por `tipo_movimiento` (`ingreso` | `retiro` | `devolucion`). Los
+  tres sub-paths (`/ingresos`, `/retiros`, `/devoluciones`) siguen existiendo y
+  llaman a los mismos servicios. El ingreso sigue exigiendo administrador también
+  por el cuerpo unificado (403 en español), y los campos faltantes por tipo
+  responden `400` + `campo`, nunca el `422` automático.
+- **Una sola fila de movimiento**: `MovimientoFila` incluye `usuario_nombre`,
+  `insumo_nombre`, `unidad_medida`, `ubicacion_nombre` y `analisis_destino`
+  compuesto por el backend (`«Tipo (dd/mm/aaaa)»` o «Práctica educativa»), porque
+  el nivel 3 no tiene código de análisis. Es la fila de la tabla, la del toast y
+  la respuesta de las tres escrituras.
+- **Insumos con derivaciones en el listado**: `categoria_nombre`,
+  `ubicacion_nombre`, `stock_actual`, `lotes` y `lote_sugerido` viajan también en
+  el listado (tres consultas en total, sin N+1), porque LAB-U01 muestra stock y
+  vencimientos en la grilla y las pantallas tipan un solo `InsumoApi`.
+- **Alertas con su comparación**: cada ítem agrega `unidad_medida`,
+  `umbral_minimo` y `dias_alerta_vencimiento`.
+- **`PATCH /insumos/{id}/umbrales` responde el insumo completo**, porque el
+  diálogo reemplaza la fila con la respuesta.
+- **Reactivación por `PATCH` con `estado`** en insumos, categorías y ubicaciones
+  (la baja sigue siendo `POST .../baja`). Asunción registrada: el nivel 1 no
+  menciona reactivación, pero «modificar» la cubre y la pantalla de catálogos la
+  ofrece; ambas transiciones auditan `modificar`.
+- Devolución: el campo se llama `devolucion_referencia_id`, como la columna del
+  nivel 3 y el cliente de pantallas.
+- Retiro: `insumo_id` es opcional en el cuerpo; el servicio lo resuelve del lote.
+
+Verificación: `pytest -q` → suite completa verde (exit 0), 31 tests en
+`tests/test_lab_movimientos.py`; `ruff check .` y `ruff format --check .` verdes.
+
+**Costura final del integrador** (una sola pasada): agregar a `router.py`
+`insumos`, `categorias_insumos`, `ubicaciones` y `movimientos`; y en
+`reportes.py` habilitar `inventario` con `resumen()`/`generar_reporte()` de
+`services/insumos_reporte.py` + el setting `reportes_dir` (G5).
+
+---
+
+### L10 — Backend S9 cableado en `/reportes` (lane backend, 2026-12-03)
+
+El integrador adjudicó (opción A) `backend/app/api/v1/reportes.py` **solo para el
+tipo `inventario`** y fijó G5 en `settings.reportes_dir = "storage/reportes"`
+(commit `37026af`, traído con `git merge main`). Implementado:
+
+- `TIPOS_DISPONIBLES = ("clinico", "inventario")`; `TIPOS_PENDIENTES` queda con
+  `desechos`, cuyo mensaje se ajustó a «El reporte de desechos…» (el de inventario
+  dejó de aplicar, criterio 2 de S9).
+- `GET /reportes/inventario` previsualiza el stock paginado (mismo sobre
+  `{items,total,limit,offset}`) más `columnas` y los conteos de las otras tres
+  secciones (movimientos por tipo, bajo umbral, próximos a vencer).
+- `GET /reportes/inventario/exportar?formato=csv|pdf` usa
+  `generar_reporte()`: escribe en `settings.reportes_dir`, persiste
+  `reporte_inventario` y audita `crear` (paso 6). Formato inválido → `400` +
+  `campo="formato"`; período sin datos → `400` con el mensaje de la excepción
+  paso 4. El clinico no cambió de comportamiento y sigue sin registrar export
+  (silencio de UCE-REP-01).
+- Asunción declarada: sin `fecha_desde`/`fecha_hasta` el período es **el mes
+  corriente hasta hoy**, porque `reporte_inventario` exige ambos extremos
+  (nivel 3, NOT NULL) y REP-U01 los envía opcionales. Vive en
+  `_rango_por_defecto` y es una línea si el owner define otro default.
+- Actualicé la expectativa de `tests/test_rep_reportes.py` que fijaba el `400`
+  para `inventario`: la conducta cambió por requisito (S9 criterio 2) y el test
+  ahora prueba que `desechos` sigue pendiente también en `/exportar`.
+
+Verificación: `pytest -q` → suite completa verde (exit 0); `pytest
+tests/test_lab_reporte.py tests/test_rep_reportes.py` → 19 passed;
+`ruff check .` y `ruff format --check .` verdes.
+
+**Costura restante del integrador**: únicamente incluir en `router.py`
+`insumos`, `categorias_insumos`, `ubicaciones` y `movimientos`.
