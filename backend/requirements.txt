@@ -10,3 +10,6 @@ bcrypt==4.2.1
 python-multipart==0.0.20
 celery[redis]==5.4.0
 redis==5.2.1
+# PDF generation for the results report (feature 08, assumption A1):
+# pure Python, no system dependencies, allows local generation (RNF-05).
+fpdf2==2.8.1

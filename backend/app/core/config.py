@@ -62,6 +62,14 @@ class Settings(BaseSettings):
     # OTP (RNF-02: TTL maximo de 7 dias corridos)
     otp_ttl_days: int = 7
 
+    # Results delivery (feature 08: PDF + OTP + public portal)
+    # `informes_dir` is relative to the backend directory when not absolute.
+    informes_dir: str = "storage/informes"
+    portal_url: str = "http://localhost:5173/#/portal"
+    portal_sesion_minutos: int = 10
+    portal_max_intentos: int = 5
+    portal_bloqueo_minutos: int = 15
+
     # WhatsApp Cloud API
     whatsapp_api_url: str = "https://graph.facebook.com/v20.0"
     whatsapp_phone_number_id: str = ""

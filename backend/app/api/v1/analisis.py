@@ -4,18 +4,23 @@ One module covers the whole clinical cycle because the UCE do: the sample entry
 creates the first analysis, the panel lists them, the detail shows one and every
 action changes that same record.
 
+Feature 08 (``odd/tasks/08-emision-resultados.md``) reverses the A-14 deferral
+for UCE-DIAG-04 pasos 6-11: validating now compiles and stores the results PDF,
+emits the OTP with its 7-day TTL and notifies the patient in the same
+transaction as the state change; the manual resend of UC-DIAG-12 lives at
+``POST /analisis/{id}/reenviar-otp``. A notification failure never fails the
+validation (excepción paso 9): the retry is enqueued and the endpoint still
+answers ``200``.
+
 Out of scope, and refused instead of faked:
 
-- **PDF generation, OTP and WhatsApp** (DIAG-04 pasos 7-10, DIAG-05, DIAG-12):
-  validation marks the analysis as validated and records the validator; it does
-  **not** create an ``informe_resultados`` row with an invented path, and the
-  manual OTP resend is not exposed. Decision A-14.
 - **Additional analyses on an existing sample**: the level 3 allows 1:N but no UCE
   describes how the second one starts (gap G7). Decision A-16.
 """
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date, datetime, time
 
@@ -55,19 +60,28 @@ from app.services.analisis import (
     VALIDADO,
     combinar_admitida,
     ficha_vigente,
+    informe_descargado,
     resolver_profesional,
     serializar,
+    serializar_con_entrega,
     serializar_uno,
     validar_hallazgos,
     validar_transicion,
 )
 from app.services.audit import registrar_auditoria
+from app.services.informes import generar_informe
+from app.services.notificaciones import enviar_whatsapp
+from app.services.otp import emitir_otp
 from app.services.usuarios import ReglaDeUsuario
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["analisis"])
 
 MODULO = "analisis"
 ENTIDAD = "analisis_micologico"
+ENTIDAD_INFORME = "InformeResultados"
+ENTIDAD_OTP = "Otp"
 
 LIMITE_POR_DEFECTO = 20
 LIMITE_MAXIMO = 100
@@ -75,6 +89,8 @@ LIMITE_MAXIMO = 100
 LECTURA = ("bioquimico", "administrador")
 ESCRITURA = ("bioquimico",)
 INVALIDACION = ("bioquimico", "administrador")
+#: UC-DIAG-12 plus UCE-DIAG-04 excepción paso 10: biochemist or administrator.
+REENVIO = ("bioquimico", "administrador")
 
 
 def _rechazo(regla: ReglaDeUsuario) -> JSONResponse:
@@ -261,8 +277,10 @@ def obtener_analisis(
     db: Session = Depends(get_db),
     _actor: Usuario = Depends(require_roles(*LECTURA)),
 ) -> AnalisisRead:
-    """Return one analysis with its findings (UCE-DIAG-03 paso 2)."""
-    return AnalisisRead.model_validate(serializar_uno(db, _obtener(db, analisis_id)))
+    """Return one analysis with its findings and delivery block (DIAG-U02)."""
+    return AnalisisRead.model_validate(
+        serializar_con_entrega(db, _obtener(db, analisis_id))
+    )
 
 
 @router.patch("/analisis/{analisis_id}/estado", response_model=AnalisisRead)
@@ -321,6 +339,31 @@ def actualizar_estado(
     return AnalisisRead.model_validate(serializar_uno(db, analisis))
 
 
+def _notificar_con_reintento(
+    db: Session,
+    analisis: AnalisisMicologico,
+    codigo: str,
+    fecha_expiracion: datetime,
+) -> None:
+    """Try the WhatsApp delivery; on failure log it and enqueue the retry.
+
+    UCE-DIAG-04 excepción paso 9: a failed delivery never fails the
+    action that emitted the code — the PDF and the OTP are already
+    persisted, the failure is recorded and the Celery retry takes over.
+    """
+    try:
+        enviar_whatsapp(db, analisis, codigo, fecha_expiracion)
+    except Exception as exc:  # noqa: BLE001  (any delivery failure retries)
+        logger.warning(
+            "El envío de WhatsApp del análisis %s falló; se encola el reintento: %s",
+            analisis.id,
+            exc,
+        )
+        from app.tasks.notificaciones import enviar_notificacion
+
+        enviar_notificacion.delay(str(analisis.id), codigo)
+
+
 @router.post("/analisis/{analisis_id}/validar", response_model=AnalisisRead)
 def validar_analisis(
     request: Request,
@@ -328,11 +371,15 @@ def validar_analisis(
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*ESCRITURA)),
 ) -> AnalisisRead | JSONResponse:
-    """Validate a finished analysis (UCE-DIAG-04 pasos 3-6).
+    """Validate a finished analysis (UCE-DIAG-04 pasos 3-11; S1, S2, S5).
 
-    Only the biochemist validates (UCE-DIAG-04 comentarios), and only from
-    ``terminado``. The PDF, OTP and WhatsApp steps of the UCE are out of scope
-    (A-14): nothing is created that pretends they happened.
+    Only the biochemist validates, and only from ``terminado``. In the
+    same transaction the results PDF is compiled and stored, the OTP is
+    emitted with its TTL (RNF-02) and the whole event is audited
+    (``crear InformeResultados``, ``crear Otp``). The WhatsApp delivery
+    is attempted after the commit; its failure never fails the validation
+    (excepción paso 9): the retry is enqueued and the endpoint still
+    answers ``200``.
     """
     analisis = _obtener(db, analisis_id)
 
@@ -361,9 +408,90 @@ def validar_analisis(
         direccion_ip=client_ip(request),
         cambios=[("estado", TERMINADO, VALIDADO)],
     )
+
+    informe = generar_informe(db, analisis)
+    fila_otp, codigo = emitir_otp(db, analisis.id)
+    fecha_expiracion = fila_otp.fecha_expiracion
+
+    registrar_auditoria(
+        db,
+        usuario_id=actor.id,
+        modulo=MODULO,
+        accion=AccionAuditoria.CREAR,
+        entidad_afectada=ENTIDAD_INFORME,
+        entidad_id=informe.id,
+        direccion_ip=client_ip(request),
+        cambios=[
+            ("ruta_archivo", None, informe.ruta_archivo),
+            ("hash_archivo", None, informe.hash_archivo),
+        ],
+    )
+    registrar_auditoria(
+        db,
+        usuario_id=actor.id,
+        modulo=MODULO,
+        accion=AccionAuditoria.CREAR,
+        entidad_afectada=ENTIDAD_OTP,
+        entidad_id=fila_otp.id,
+        direccion_ip=client_ip(request),
+        cambios=[("fecha_expiracion", None, fecha_expiracion.isoformat())],
+    )
     db.commit()
 
-    return AnalisisRead.model_validate(serializar_uno(db, analisis))
+    _notificar_con_reintento(db, analisis, codigo, fecha_expiracion)
+
+    return AnalisisRead.model_validate(serializar_con_entrega(db, analisis))
+
+
+@router.post("/analisis/{analisis_id}/reenviar-otp", response_model=AnalisisRead)
+def reenviar_otp(
+    request: Request,
+    analisis_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    actor: Usuario = Depends(require_roles(*REENVIO)),
+) -> AnalisisRead | JSONResponse:
+    """Resend the code manually (UC-DIAG-12; UCE-DIAG-04 excepción paso 10).
+
+    Roles ``bioquimico`` and ``administrador``. Preconditions of the UC:
+    the analysis must be ``validado`` (``400`` + ``campo``) and the
+    report must not have been downloaded (``409``). The effect truncates
+    the vigente token, emits a new one (A3), notifies with the same retry
+    mechanism as the validation and audits ``crear Otp`` with the
+    re-sending user as the actor.
+    """
+    analisis = _obtener(db, analisis_id)
+
+    if analisis.estado != VALIDADO:
+        return _rechazo(
+            ReglaDeUsuario(
+                "Sólo se reenvía el código de un análisis validado", "estado"
+            )
+        )
+    if informe_descargado(db, analisis.id):
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": "El informe ya fue descargado; no se reenvía el código."
+            },
+        )
+
+    fila_otp, codigo = emitir_otp(db, analisis.id)
+    fecha_expiracion = fila_otp.fecha_expiracion
+    registrar_auditoria(
+        db,
+        usuario_id=actor.id,
+        modulo=MODULO,
+        accion=AccionAuditoria.CREAR,
+        entidad_afectada=ENTIDAD_OTP,
+        entidad_id=fila_otp.id,
+        direccion_ip=client_ip(request),
+        cambios=[("fecha_expiracion", None, fecha_expiracion.isoformat())],
+    )
+    db.commit()
+
+    _notificar_con_reintento(db, analisis, codigo, fecha_expiracion)
+
+    return AnalisisRead.model_validate(serializar_con_entrega(db, analisis))
 
 
 @router.post("/analisis/{analisis_id}/invalidar", response_model=AnalisisRead)
