@@ -419,7 +419,7 @@ rediseño.
 | T1 | Backend catálogos LAB: `categorias-insumos`, `ubicaciones-almacenamiento` y CRUD de `insumos` con baja lógica | S4, S8 | `app/api/v1/inventario.py` (nuevo) + `app/schemas/` + `app/services/` | ✅ (lane backend: `categorias_insumos.py`, `ubicaciones.py`, `insumos.py`) |
 | T2 | Backend de movimientos: ingreso de lote, retiro FEFO, devolución referenciada y trazabilidad con export CSV | S1, S2, S5, S7 | idem | ✅ (lane backend) |
 | T3 | Backend de alertas y umbrales: `PATCH /insumos/{id}/umbrales` + `GET /insumos/alertas` | S6, S10 | idem | ✅ (lane backend) |
-| T4 | Backend del reporte de inventario: tipo `inventario` en `/reportes` (sale de `TIPOS_PENDIENTES`), persistencia `reporte_inventario` + auditoría, export CSV/PDF | S9 | `app/api/v1/reportes.py` (extensión) | ⏳ |
+| T4 | Backend del reporte de inventario: tipo `inventario` en `/reportes` (sale de `TIPOS_PENDIENTES`), persistencia `reporte_inventario` + auditoría, export CSV/PDF | S9 | `app/api/v1/reportes.py` (extensión) | 🟡 servicio listo (`services/insumos_reporte.py`); costura en `reportes.py` pendiente del integrador |
 | T5 | Pantallas P1/P2: LAB-U01, LAB-U02, LAB-U09, LAB-U12 | S3, S5, S10 | `frontend/src/features/inventario/` | ⏳ |
 | T6 | Pantallas P3: LAB-U04, LAB-U05, LAB-U06, LAB-U07, LAB-U08 | S1, S2, S4, S6, S7 | idem | ⏳ |
 | T7 | Pantallas P6: LAB-U10, LAB-U11 | S8 | idem | ⏳ |
@@ -594,3 +594,28 @@ permitir retiros sin destino declarado, es quitar una guarda en
 
 Verificación: `pytest tests/test_lab_movimientos.py` → 25 passed; suite completa
 `pytest -q` → 612 passed, exit 0; ruff check/format en verde.
+
+---
+
+### L7 — Backend T4: servicio del reporte de inventario (lane backend, 2026-12-03)
+
+`app/services/insumos_reporte.py` implementa S9 completo salvo el ruteo:
+contenido de las cuatro secciones (stock actual, movimientos del período, bajo
+umbral, próximos a vencer), render CSV (`;` + BOM) y PDF (`fpdf2`), rechazo de
+formato inválido y rango invertido con `campo`, `SinDatosDeReporte` cuando el
+período no tiene nada (excepción paso 4), y export que **persiste**
+`reporte_inventario` + audita `crear` (paso 6, distinto del reporte clínico).
+
+Storage: `_dir_reportes()` resuelve `settings.reportes_dir` si el integrador
+agrega el setting (G5) y cae a `backend/storage/reportes` mientras no exista
+(getattr, sin acoplar `config.py`). `backend/storage/` ya está en `.gitignore`,
+así que los archivos no ensucian el change.
+
+**Fuera de mi superficie**: `app/api/v1/reportes.py` (feature 06 del integrador).
+La costura es corta y aditiva: al pedir `tipo == "inventario"`, el preview llama
+`resumen()` y el export llama `generar_reporte()`; el resto del generador clínico
+no cambia. Consulta enviada al integrador; T4 queda 🟡 hasta esa costura. Si el
+integrador prefiere hacerlo él, todo el contrato ya está fijado por estos tests.
+
+Verificación: `pytest tests/test_lab_reporte.py` → 7 passed; ruff check/format
+en verde.
