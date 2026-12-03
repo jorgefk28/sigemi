@@ -33,10 +33,10 @@ export interface ReporteFiltros {
   offset?: number;
 }
 
-/** Only the clinical report has data today (A-10). */
+/** Clínico (feature 06) e Inventario (feature 10 S9) tienen datos; Desechos sigue pendiente. */
 export const TIPOS_REPORTE = [
   { value: 'clinico', label: 'Clínico', disponible: true },
-  { value: 'inventario', label: 'Inventario', disponible: false },
+  { value: 'inventario', label: 'Inventario', disponible: true },
   { value: 'desechos', label: 'Desechos', disponible: false },
 ];
 
@@ -47,6 +47,11 @@ export const COLUMNA_LABELS: Record<string, string> = {
   tipo_muestra: 'Tipo de muestra',
   estado: 'Estado',
   edad: 'Edad',
+  insumo: 'Insumo',
+  categoria: 'Categoría',
+  unidad_medida: 'Unidad de medida',
+  stock_actual: 'Stock actual',
+  umbral_minimo: 'Umbral mínimo',
 };
 
 function query(filters: ReporteFiltros): string {

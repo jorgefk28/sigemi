@@ -614,6 +614,17 @@ def test_indicaciones_abm_completo(client: TestClient, actores):
     bio = _auth(actores["bioquimico"])
     tipo = _crear_tipo_analisis(client, actores["admin"])
 
+    # The development database is permanently seeded (feature 09 E2E): the
+    # filtered count is captured before the create and asserted relative.
+    antes = _afirmar_sobre(
+        client.get(
+            f"{API}/indicaciones-medicas",
+            params={"q": "cremas", "estado": "activa"},
+            headers=bio,
+        ),
+        200,
+    )
+
     creada = _afirmar_sobre(
         client.post(
             f"{API}/indicaciones-medicas",
@@ -637,7 +648,8 @@ def test_indicaciones_abm_completo(client: TestClient, actores):
         ),
         200,
     )
-    assert listado["total"] == 1
+    assert listado["total"] == antes["total"] + 1
+    assert any(item["id"] == creada["id"] for item in listado["items"])
 
     leida = _afirmar_sobre(
         client.get(f"{API}/indicaciones-medicas/{creada['id']}", headers=bio), 200

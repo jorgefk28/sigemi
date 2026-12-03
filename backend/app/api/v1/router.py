@@ -9,13 +9,17 @@ from app.api.v1 import (
     auditoria,
     auth,
     catalogos,
+    categorias_insumos,
     fichas,
     indicaciones,
+    insumos,
     lista_espera,
+    movimientos,
     pacientes,
     portal,
     reportes,
     roles,
+    ubicaciones,
     usuarios,
 )
 
@@ -32,3 +36,7 @@ api_router.include_router(fichas.router)
 api_router.include_router(analisis.router)
 api_router.include_router(reportes.router)
 api_router.include_router(portal.router)
+api_router.include_router(insumos.router)
+api_router.include_router(categorias_insumos.router)
+api_router.include_router(ubicaciones.router)
+api_router.include_router(movimientos.router)
