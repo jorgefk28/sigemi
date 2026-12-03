@@ -1378,3 +1378,11 @@ Ningún carril editó `## Specs`, `## Screens`, `## Tasks` ni `## Log`: el integ
 **Dependencia nueva del frontend**: `react-router-dom@^7` (aprobada por el dueño el 2026-11-16, junto con la autorización para rediseñar la navegación). El motivo está en L9 de `03-shell-frontend.md`.
 
 **Evidencia observada** desde `frontend/`: `npx tsc --noEmit` → exit 0; `npm run lint` → exit 0; `npm test` → **103 passed** (13 archivos); `npm run build` → `✓ built`. Los dos archivos nuevos quedan cubiertos por `features/profile/perfil.test.tsx` (8 casos: datos y roles, entrada por el menú, reintento, navegación a U09, `204` + body exacto, `400` con `campo` en el campo, igualdad de contraseñas sin request, alcance para administrador).
+### L-sig — Decisión del owner sobre el perfil profesional (2026-12-03, D1 opción C)
+
+El owner decidió (D1=C) que el alta de usuario con rol Bioquímico/Doctor crea el perfil
+`profesional` 1:1, con matrícula y especialidad solicitadas en el mismo formulario: se
+enmienda UCE–SEG-02 (texto entregado al owner para pegar en el nivel 1, paso de
+matrícula/especialidad + persistencia del perfil + excepción de matrícula inválida) y
+la derivación lo implementa el backend de SEG. Estado: **texto pendiente de pegado por
+el owner**; ninguna lane implementa el endpoint hasta que el texto esté en el nivel 1.
