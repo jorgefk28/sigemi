@@ -505,3 +505,49 @@ Registrado como asuncion aprobada por el owner: la notificacion de la 2.9.3 se e
 WhatsApp). El texto "(SMS/email)" de la seccion 2.9.3 queda como errata del propio doc de
 requisitos que el owner corregira en su proxima edicion; no se implementa canal SMS ni
 email. La lane L2 (cierre 2.9.3) debe limitar su alcance a la auditoria con fecha/hora/IP.
+
+### L11 — Cierre 2.9.3: auditoria del portal con fecha, hora e IP (lane L2, 2026-12-03)
+
+Alcance fijado por L10: solo la auditoria con fecha/hora/IP. Se cierra el hueco que A12
+registro: el portal anonimo no escribia `auditoria`.
+
+**Eventos cubiertos** (`app/api/v1/portal.py`, todos via `registrar_auditoria` con
+`direccion_ip = client_ip(request)`, append-only):
+
+- `POST /portal/validar` fallido (DNI correcto + codigo errado): fila `portal`/`consultar`
+  sobre el analisis que cuenta el bloqueo Redis.
+- `POST /portal/validar` exitoso: fila `portal`/`acceder` (nivel 3: «un inicio de sesion
+  exitoso»).
+- `GET /portal/informe/{token}` exitoso: fila `portal`/`consultar` sobre el
+  `InformeResultados` entregado (nivel 3: «lecturas y exportaciones»), persistida en la
+  misma transaccion que consume el OTP.
+
+**Asuncion A18 (registrada acá; el integrador la formaliza en `## Specs`)**: nivel 3 exige
+`auditoria.usuario_id` NOT NULL («quien ejecuto la accion auditada») y el paciente es
+anonimo (ACT-04), asi que las filas del portal referencian al **bioquimico validador** —
+el dueno de la cadena de emision y disparador del 2.9.3 — mientras `direccion_ip` lleva
+el origen verdadero del evento. El catalogo cerrado de `accion` no tiene valor «intento
+fallido»: se usa `consultar` porque nunca afirma una entrada (`acceder`) ni un bloqueo
+que no ocurrio (`bloquear`). Un actor explicito para eventos anonimos (usuario nullable
+o cuenta «portal») es decision de nivel 3, no de esta lane.
+
+**Limites reportados (no pedidos por el cierre)**: un DNI que no corresponde a ninguna
+emision no audita (S4: no revela ni cuenta); `423` bloqueado, `403` ya utilizado y `410`
+expirado no auditan (el intento fallido auditado es el definido por el integrador: DNI
+correcto + codigo errado); la sesion invalida no deja rastro (no hubo entrega). El
+armado del bloqueo sigue solo en Redis; auditarlo como `bloquear` exigiria tocar
+`portal_bloqueo.py`, superficie no asignada a esta lane.
+
+**Verificacion del punto 3 del cierre**: la generacion del informe al validar ya dejaba
+filas con actor + fecha/hora + IP (paso 11 de DIAG-04, commit `ce591e0`); el pin
+`test_validar_audita_el_informe_y_el_otp` se extendio con fecha/hora/IP. `analisis.py`
+no necesito cambios.
+
+**Evidencia observada** (base del lane `sigemi_l2`, venv propio): RED→GREEN declarado —
+3 tests nuevos en `tests/test_portal.py` fallando en RED (`assert 0 == 1`, sin fila) y
+verdes tras el fix. `pytest -q` suite completa exit 0 (531); `ruff check .` limpio;
+`ruff format --check .` 94 archivos formateados.
+
+Archivos: `app/api/v1/portal.py` (auditoria del portal), `tests/test_portal.py` (3 tests
+nuevos + helper `_auditorias_del_portal`), `tests/test_diag_informes.py` (pin extendido).
+Rama `feat/l2-cierre-293`, sin push ni merge (queda para el integrador).
