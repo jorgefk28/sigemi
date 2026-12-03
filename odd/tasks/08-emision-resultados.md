@@ -497,3 +497,11 @@ rerun status`, con repo estable y `review repair --preflight` limpio. Clasificad
 defecto aparente del provider Gentle AI; el owner decidio **continuar sin reportarlo**
 (2026-12-03). El review del candidato queda pendiente, no declinado; los gates observados
 de L8 se mantienen como evidencia de verificacion mientras el ciclo no reabra.
+
+### L10 — Decision del owner D4: canal de notificacion (2026-12-03)
+
+Registrado como asuncion aprobada por el owner: la notificacion de la 2.9.3 se entrega
+**solo por WhatsApp**, siguiendo el glosario del nivel 1 (OTP enviado al paciente via
+WhatsApp). El texto "(SMS/email)" de la seccion 2.9.3 queda como errata del propio doc de
+requisitos que el owner corregira en su proxima edicion; no se implementa canal SMS ni
+email. La lane L2 (cierre 2.9.3) debe limitar su alcance a la auditoria con fecha/hora/IP.
