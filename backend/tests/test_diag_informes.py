@@ -33,6 +33,7 @@ from app.models.access import Profesional
 from app.models.audit import Auditoria
 from app.models.catalogs import TipoAnalisis, TipoMuestra
 from app.models.clinical import (
+    AnalisisMicologico,
     FichaClinica,
     InformeResultados,
     Otp,
@@ -436,12 +437,12 @@ def test_un_texto_con_caracteres_tipograficos_no_rompe_el_pdf(
     analisis_id = _ingresar_muestra(
         client, headers, paciente, tipo_analisis, tipo_muestra
     )["analisis"]["id"]
+    dato_clinico = (
+        "prueba “quote” — em-dash ≥ 10 UFC • colonias — segunda línea – con guion"
+    )
     for estado, hallazgos in (
         ("en_proceso", [{"tipo_hallazgo": "examen_directo", "dato": "Sin hifas"}]),
-        (
-            "terminado",
-            [{"tipo_hallazgo": "cultivo", "dato": "prueba “quote” — em-dash"}],
-        ),
+        ("terminado", [{"tipo_hallazgo": "cultivo", "dato": dato_clinico}]),
     ):
         avance = client.patch(
             f"{ANALISIS_URL}/{analisis_id}/estado",
@@ -462,7 +463,82 @@ def test_un_texto_con_caracteres_tipograficos_no_rompe_el_pdf(
     assert contenido.startswith(b"%PDF")
     assert informe.hash_archivo == hashlib.sha256(contenido).hexdigest()
 
-    # El texto sobrevive transliterado: comillas rectas y guion.
+    # El texto sobrevive transliterado: comillas rectas, guiones, >= y bullet.
     texto = _texto_pdf(contenido)
-    assert 'prueba "quote" - em-dash' in texto
+    assert (
+        'prueba "quote" - em-dash >= 10 UFC - colonias - segunda línea - con guion'
+        in texto
+    )
     assert "OSDE" in texto
+
+
+def test_un_fallo_de_render_no_deja_el_analisis_congelado(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    informes_scratch: Path,
+    modo_dev: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C3 (pin transaccional): el render ocurre antes del commit.
+
+    Si la compilación del PDF lanza dentro de la transacción de
+    ``validar``, la respuesta es ``500`` y nada queda commiteado: el
+    análisis conserva su estado previo (``terminado``) y no existen fila
+    de informe ni OTP huérfanos. Así el operador puede reintentar la
+    validación en vez de quedar con un análisis a medio cerrar.
+    """
+    from fastapi.testclient import TestClient as _TestClient
+
+    from app.main import app
+
+    _, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
+        client, db, usuario_factory
+    )
+    analisis_id = _ingresar_muestra(
+        client, headers, paciente, tipo_analisis, tipo_muestra
+    )["analisis"]["id"]
+    for estado, hallazgos in (
+        ("en_proceso", [{"tipo_hallazgo": "examen_directo", "dato": "Sin hifas"}]),
+        ("terminado", [{"tipo_hallazgo": "cultivo", "dato": "Dermatofito"}]),
+    ):
+        avance = client.patch(
+            f"{ANALISIS_URL}/{analisis_id}/estado",
+            json={"estado": estado, "hallazgos": hallazgos},
+            headers=headers,
+        )
+        assert avance.status_code == 200, avance.text
+
+    def _reventar(*args, **kwargs) -> None:
+        raise RuntimeError("el render del PDF falló")
+
+    monkeypatch.setattr("app.api.v1.analisis.generar_informe", _reventar)
+
+    with _TestClient(app, raise_server_exceptions=False) as cliente_crudo:
+        respuesta = cliente_crudo.post(
+            f"{ANALISIS_URL}/{analisis_id}/validar", headers=headers
+        )
+    assert respuesta.status_code == 500, respuesta.text
+
+    # `get_db` cierra sin commit: la transacción se revierte al cerrar.
+    db.rollback()
+
+    analisis = db.get(AnalisisMicologico, uuid.UUID(analisis_id))
+    assert analisis.estado == "terminado"
+    assert analisis.fecha_validacion is None
+    assert analisis.profesional_validador_id is None
+    id_uuid = uuid.UUID(analisis_id)
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(InformeResultados)
+            .where(InformeResultados.analisis_id == id_uuid)
+        )
+        == 0
+    )
+    assert (
+        db.scalar(
+            select(func.count()).select_from(Otp).where(Otp.analisis_id == id_uuid)
+        )
+        == 0
+    )

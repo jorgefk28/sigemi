@@ -143,6 +143,9 @@ _TRANSLITERACION = str.maketrans(
         "\u2013": "-",  # en dash
         "\u2014": "-",  # em dash
         "\u2026": "...",  # horizontal ellipsis
+        "\u2022": "-",  # bullet
+        "\u2265": ">=",  # greater-than or equal (clinical thresholds)
+        "\u2264": "<=",  # less-than or equal
         "\u00a0": " ",  # no-break space
         "\u20ac": "EUR",  # euro sign
     }
