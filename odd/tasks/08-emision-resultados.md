@@ -484,3 +484,16 @@ Decisión de puerto registrada: la API nativa de desarrollo corre en **8001**
 (Portainer ocupa el 8000 de la máquina), documentada en el README (`949b720`);
 el doc de la feature 08 dejaba esa decisión como pendiente y queda resuelta por
 el owner al aprobar este aterrizaje.
+
+### L9 — Intento de review nativo y decision del owner (2026-12-03)
+
+Assess del rango c330fd6..main: **risk high** (hot path `backend/app/core/security.py`),
+`review_due=true`. Seleccion de lentes: `risk,resilience` (portal publico con tokens de
+sesion y OTP; reintentos, expiracion y bloqueo Redis bajo fallo).
+
+El START no abrio: la negociacion pide declarar el untracked (`paseo.json`) y la
+submission exacta de su propio collect responde siempre `untracked inventory changed;
+rerun status`, con repo estable y `review repair --preflight` limpio. Clasificado como
+defecto aparente del provider Gentle AI; el owner decidio **continuar sin reportarlo**
+(2026-12-03). El review del candidato queda pendiente, no declinado; los gates observados
+de L8 se mantienen como evidencia de verificacion mientras el ciclo no reabra.
