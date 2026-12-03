@@ -22,6 +22,7 @@ Rules pinned here (REC-U10 · pestaña General):
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
 
 import pytest
@@ -30,7 +31,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.v1 import agenda_configuracion
+from app.api.v1 import agenda_configuracion, agenda_espacios
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.db.session import get_db
@@ -39,6 +40,10 @@ from app.models.audit import Auditoria
 
 LOGIN_URL = f"{settings.api_v1_prefix}/auth/login"
 CONFIG_URL = f"{settings.api_v1_prefix}/configuracion-agenda"
+ESPACIOS_URL = f"{settings.api_v1_prefix}/espacios-atencion"
+GRUPOS_URL = f"{settings.api_v1_prefix}/grupos-espacio"
+TIPOS_BLOQUEO_URL = f"{settings.api_v1_prefix}/tipos-bloqueo"
+
 
 CAMPOS_CONFIG = {
     "id",
@@ -91,6 +96,7 @@ def agenda_client(db: Session) -> Iterator[TestClient]:
     application.include_router(
         agenda_configuracion.router, prefix=settings.api_v1_prefix
     )
+    application.include_router(agenda_espacios.router, prefix=settings.api_v1_prefix)
 
     def _override_get_db():
         yield db
@@ -310,3 +316,215 @@ def test_sin_token_responde_401(agenda_client: TestClient) -> None:
 
     assert response.status_code == 401, response.text
     assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+# ---------------------------------------------------------------------------
+# REC-U10 · pestañas Espacios, Tipos de bloqueo (UCE-REC-30 pasos 4-5)
+# ---------------------------------------------------------------------------
+
+
+def _espacio_valido(**sobrecarga) -> dict:
+    datos = {
+        "nombre": "Consultorio 1",
+        "tipo_espacio": "consultorio",
+        "capacidad_paralela": 1,
+        "descripcion": "Planta baja",
+    }
+    datos.update(sobrecarga)
+    return datos
+
+
+def _grupo_valido(**sobrecarga) -> dict:
+    datos = {"nombre": "Planta baja", "descripcion": None}
+    datos.update(sobrecarga)
+    return datos
+
+
+def test_grupo_alta_listado_y_auditoria(
+    agenda_client: TestClient, db: Session, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+
+    alta = agenda_client.post(GRUPOS_URL, json=_grupo_valido(), headers=headers)
+    assert alta.status_code == 201, alta.text
+    grupo = alta.json()
+    assert set(grupo) == {"id", "nombre", "descripcion"}
+    assert grupo["nombre"] == "Planta baja"
+
+    listado = agenda_client.get(GRUPOS_URL, headers=headers)
+    assert listado.status_code == 200, listado.text
+    cuerpo = listado.json()
+    assert set(cuerpo) == {"items", "total", "limit", "offset"}
+    assert cuerpo["total"] == 1
+
+    eventos = [
+        evento
+        for evento in db.scalars(select(Auditoria)).all()
+        if evento.entidad_afectada == "grupo_espacio"
+    ]
+    assert [evento.accion for evento in eventos] == ["crear"]
+
+
+def test_espacio_alta_resuelve_el_grupo_y_edita(
+    agenda_client: TestClient, db: Session, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    grupo = agenda_client.post(GRUPOS_URL, json=_grupo_valido(), headers=headers).json()
+
+    alta = agenda_client.post(
+        ESPACIOS_URL,
+        json=_espacio_valido(grupo_espacio_id=grupo["id"]),
+        headers=headers,
+    )
+    assert alta.status_code == 201, alta.text
+    espacio = alta.json()
+    assert espacio["grupo_espacio_nombre"] == "Planta baja"
+    assert espacio["estado"] == "activo"
+
+    edicion = agenda_client.patch(
+        f"{ESPACIOS_URL}/{espacio['id']}",
+        json={"capacidad_paralela": 3, "tipo_espacio": "box_toma_muestra"},
+        headers=headers,
+    )
+    assert edicion.status_code == 200, edicion.text
+    assert edicion.json()["capacidad_paralela"] == 3
+    assert edicion.json()["tipo_espacio"] == "box_toma_muestra"
+
+    eventos = [
+        evento
+        for evento in db.scalars(select(Auditoria)).all()
+        if evento.entidad_afectada == "espacio_atencion"
+    ]
+    assert [evento.accion for evento in eventos] == ["crear", "modificar"]
+
+
+def test_espacio_tipo_fuera_del_catalogo_rechaza_por_campo(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+
+    response = agenda_client.post(
+        ESPACIOS_URL,
+        json=_espacio_valido(tipo_espacio="deposito"),
+        headers=_headers(agenda_client, admin.correo_electronico),
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["campo"] == "tipo_espacio"
+
+
+def test_espacio_capacidad_no_positiva_y_grupo_inexistente_rechazan(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+
+    capacidad = agenda_client.post(
+        ESPACIOS_URL, json=_espacio_valido(capacidad_paralela=0), headers=headers
+    )
+    grupo = agenda_client.post(
+        ESPACIOS_URL,
+        json=_espacio_valido(grupo_espacio_id=str(uuid.uuid4())),
+        headers=headers,
+    )
+
+    assert capacidad.status_code == 400
+    assert capacidad.json()["campo"] == "capacidad_paralela"
+    assert grupo.status_code == 400
+    assert grupo.json()["campo"] == "grupo_espacio_id"
+
+
+def test_espacio_baja_logica_y_sin_duplicar_auditoria(
+    agenda_client: TestClient, db: Session, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    espacio = agenda_client.post(
+        ESPACIOS_URL, json=_espacio_valido(), headers=headers
+    ).json()
+
+    baja = agenda_client.post(f"{ESPACIOS_URL}/{espacio['id']}/baja", headers=headers)
+    repetida = agenda_client.post(
+        f"{ESPACIOS_URL}/{espacio['id']}/baja", headers=headers
+    )
+
+    assert baja.status_code == 200, baja.text
+    assert baja.json()["estado"] == "inactivo"
+    assert repetida.status_code == 200
+    eventos = [
+        evento
+        for evento in db.scalars(select(Auditoria)).all()
+        if evento.entidad_afectada == "espacio_atencion"
+    ]
+    assert [evento.accion for evento in eventos] == ["crear", "modificar"]
+
+
+def test_tipo_bloqueo_nombre_unico_y_edicion(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    """``tipo_bloqueo`` has no ``estado`` column (schema gap): alta + edición."""
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+
+    alta = agenda_client.post(
+        TIPOS_BLOQUEO_URL,
+        json={"nombre": "Feriado", "descripcion": None},
+        headers=headers,
+    )
+    duplicado = agenda_client.post(
+        TIPOS_BLOQUEO_URL,
+        json={"nombre": "feriado", "descripcion": None},
+        headers=headers,
+    )
+    assert alta.status_code == 201, alta.text
+    assert set(alta.json()) == {"id", "nombre", "descripcion"}
+    assert duplicado.status_code == 400, duplicado.text
+    assert duplicado.json()["campo"] == "nombre"
+
+    edicion = agenda_client.patch(
+        f"{TIPOS_BLOQUEO_URL}/{alta.json()['id']}",
+        json={"descripcion": "Días no laborables"},
+        headers=headers,
+    )
+    assert edicion.status_code == 200, edicion.text
+    assert edicion.json()["descripcion"] == "Días no laborables"
+
+
+def test_tipos_bloqueo_filtra_por_estado_y_texto(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    for nombre in ("Feriado", "Mantenimiento"):
+        agenda_client.post(
+            TIPOS_BLOQUEO_URL,
+            json={"nombre": nombre, "descripcion": None},
+            headers=headers,
+        )
+
+    filtrado = agenda_client.get(
+        TIPOS_BLOQUEO_URL, params={"q": "feri"}, headers=headers
+    )
+
+    assert filtrado.status_code == 200, filtrado.text
+    assert filtrado.json()["total"] == 1
+    assert filtrado.json()["items"][0]["nombre"] == "Feriado"
+
+
+def test_espacios_y_catalogos_son_solo_administrador(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    bioquimico = usuario_factory(roles=("bioquimico",))
+    headers = _headers(agenda_client, bioquimico.correo_electronico)
+
+    assert agenda_client.get(ESPACIOS_URL, headers=headers).status_code == 403
+    assert (
+        agenda_client.post(
+            ESPACIOS_URL, json=_espacio_valido(), headers=headers
+        ).status_code
+        == 403
+    )
+    assert agenda_client.get(GRUPOS_URL, headers=headers).status_code == 403
+    assert agenda_client.get(TIPOS_BLOQUEO_URL, headers=headers).status_code == 403

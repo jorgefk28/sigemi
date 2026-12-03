@@ -16,11 +16,24 @@ Interpretation recorded in the feature log (L10):
 
 from __future__ import annotations
 
+import uuid
 from datetime import time
 
-from app.models.agenda import ConfiguracionAgenda
-from app.models.enums import DiaSemana
-from app.schemas.agenda import ConfiguracionAgendaCreate, ConfiguracionAgendaRead
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.agenda import (
+    ConfiguracionAgenda,
+    EspacioAtencion,
+    GrupoEspacio,
+    TipoBloqueo,
+)
+from app.models.enums import DiaSemana, TipoEspacio
+from app.schemas.agenda import (
+    ConfiguracionAgendaCreate,
+    ConfiguracionAgendaRead,
+    EspacioAtencionRead,
+)
 
 #: Canonical order used to normalize ``dias_habiles``.
 ORDEN_DIAS = tuple(dia.value for dia in DiaSemana)
@@ -128,3 +141,98 @@ def validar_configuracion(datos: ConfiguracionAgendaCreate) -> list[str]:
 def serializar_configuracion(fila: ConfiguracionAgenda) -> ConfiguracionAgendaRead:
     """Build the API representation of the singleton configuration."""
     return ConfiguracionAgendaRead.model_validate(fila)
+
+
+# ---------------------------------------------------------------------------
+# Espacios, grupos y tipos de bloqueo (UCE-REC-30 pasos 4-5)
+# ---------------------------------------------------------------------------
+
+
+def normalizar_nombre(valor: str, etiqueta: str) -> str:
+    """Trim *valor* and reject a blank result."""
+    normalizado = valor.strip()
+    if not normalizado:
+        raise ReglaDeAgenda(f"{etiqueta} no puede estar vacío", "nombre")
+    return normalizado
+
+
+def normalizar_descripcion(valor: str | None) -> str | None:
+    """Trim an optional text; a blank input is treated as absent."""
+    if valor is None:
+        return None
+    normalizado = valor.strip()
+    return normalizado or None
+
+
+def validar_tipo_espacio(valor: str) -> str:
+    """The space type is the closed ``TipoEspacio`` catalog (level 3)."""
+    permitidos = {tipo.value for tipo in TipoEspacio}
+    if valor not in permitidos:
+        raise ReglaDeAgenda(
+            "El tipo de espacio debe ser consultorio o box de toma de muestra",
+            "tipo_espacio",
+        )
+    return valor
+
+
+def validar_capacidad(valor: int) -> int:
+    """A space admits at least one simultaneous appointment."""
+    if valor < 1:
+        raise ReglaDeAgenda(
+            "La capacidad paralela debe ser al menos uno", "capacidad_paralela"
+        )
+    return valor
+
+
+def resolver_grupo(db: Session, grupo_id: uuid.UUID | None) -> GrupoEspacio | None:
+    """Load the group a space belongs to, rejecting an unknown id."""
+    if grupo_id is None:
+        return None
+    grupo = db.get(GrupoEspacio, grupo_id)
+    if grupo is None:
+        raise ReglaDeAgenda("No se encontró el grupo de espacios", "grupo_espacio_id")
+    return grupo
+
+
+def grupo_en_uso(db: Session, nombre: str, excluir: uuid.UUID | None = None) -> bool:
+    """Whether a group with that name already exists (case-insensitive)."""
+    statement = select(GrupoEspacio.id).where(GrupoEspacio.nombre.ilike(nombre))
+    if excluir is not None:
+        statement = statement.where(GrupoEspacio.id != excluir)
+    return db.scalar(statement) is not None
+
+
+def tipo_bloqueo_en_uso(
+    db: Session, nombre: str, excluir: uuid.UUID | None = None
+) -> bool:
+    """Whether a block type with that name already exists (case-insensitive)."""
+    statement = select(TipoBloqueo.id).where(TipoBloqueo.nombre.ilike(nombre))
+    if excluir is not None:
+        statement = statement.where(TipoBloqueo.id != excluir)
+    return db.scalar(statement) is not None
+
+
+def serializar_espacio(db: Session, espacio: EspacioAtencion) -> EspacioAtencionRead:
+    """Build the API representation of one space with its group resolved."""
+    grupo = (
+        db.get(GrupoEspacio, espacio.grupo_espacio_id)
+        if espacio.grupo_espacio_id is not None
+        else None
+    )
+    return EspacioAtencionRead(
+        id=espacio.id,
+        nombre=espacio.nombre,
+        tipo_espacio=espacio.tipo_espacio,
+        capacidad_paralela=espacio.capacidad_paralela,
+        grupo_espacio_id=espacio.grupo_espacio_id,
+        grupo_espacio_nombre=grupo.nombre if grupo is not None else None,
+        descripcion=espacio.descripcion,
+        estado=espacio.estado,
+    )
+
+
+def serializar_espacios(
+    db: Session, espacios: list[EspacioAtencion]
+) -> list[EspacioAtencionRead]:
+    """Build the API representation of several spaces."""
+    return [serializar_espacio(db, espacio) for espacio in espacios]

@@ -15,6 +15,8 @@ from datetime import datetime, time
 
 from pydantic import BaseModel, ConfigDict
 
+from app.schemas.access import Paginacion
+
 
 class ConfiguracionAgendaRead(BaseModel):
     """The singleton agenda configuration as exposed by the API."""
@@ -49,3 +51,100 @@ class ConfiguracionAgendaCreate(BaseModel):
     duracion_turno: int
     intervalo_entre_turnos: int
     max_turnos_por_franja: int
+
+
+class GrupoEspacioRead(BaseModel):
+    """A logical group of care spaces (level 3 ``grupo_espacio``)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    nombre: str
+    descripcion: str | None
+
+
+class GrupoEspacioCreate(BaseModel):
+    """Payload for a new group (UCE-REC-30 paso 4)."""
+
+    nombre: str
+    descripcion: str | None = None
+
+
+class GrupoEspacioUpdate(BaseModel):
+    """Partial modification of a group."""
+
+    nombre: str | None = None
+    descripcion: str | None = None
+
+
+class GrupoEspacioList(Paginacion):
+    items: list[GrupoEspacioRead]
+
+
+class EspacioAtencionRead(BaseModel):
+    """A care space as exposed by the API, with its group resolved."""
+
+    id: uuid.UUID
+    nombre: str
+    tipo_espacio: str
+    capacidad_paralela: int
+    grupo_espacio_id: uuid.UUID | None
+    grupo_espacio_nombre: str | None
+    descripcion: str | None
+    estado: str
+
+
+class EspacioAtencionCreate(BaseModel):
+    """Payload for a new care space (UCE-REC-30 paso 4)."""
+
+    nombre: str
+    tipo_espacio: str
+    capacidad_paralela: int = 1
+    grupo_espacio_id: uuid.UUID | None = None
+    descripcion: str | None = None
+
+
+class EspacioAtencionUpdate(BaseModel):
+    """Partial modification of a care space."""
+
+    nombre: str | None = None
+    tipo_espacio: str | None = None
+    capacidad_paralela: int | None = None
+    grupo_espacio_id: uuid.UUID | None = None
+    descripcion: str | None = None
+
+
+class EspacioAtencionList(Paginacion):
+    items: list[EspacioAtencionRead]
+
+
+class TipoBloqueoRead(BaseModel):
+    """A block-type catalog entry (level 3 ``tipo_bloqueo``).
+
+    The table declares no ``estado`` column, so there is no logical baja to
+    expose: see the schema gap recorded in ``agenda_espacios``.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    nombre: str
+    descripcion: str | None
+
+
+class TipoBloqueoCreate(BaseModel):
+    """Payload for a new block type (UCE-REC-30 paso 5)."""
+
+    nombre: str
+    descripcion: str | None = None
+
+
+class TipoBloqueoUpdate(BaseModel):
+    """Partial modification of a block type."""
+
+    nombre: str | None = None
+    descripcion: str | None = None
+
+
+class TipoBloqueoList(Paginacion):
+    items: list[TipoBloqueoRead]
