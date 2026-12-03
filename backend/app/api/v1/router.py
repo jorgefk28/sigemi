@@ -5,6 +5,12 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    agenda_bloqueos,
+    agenda_configuracion,
+    agenda_disponibilidad,
+    agenda_espacios,
+    agenda_profesionales,
+    agenda_turnos,
     analisis,
     auditoria,
     auth,
@@ -40,3 +46,9 @@ api_router.include_router(insumos.router)
 api_router.include_router(categorias_insumos.router)
 api_router.include_router(ubicaciones.router)
 api_router.include_router(movimientos.router)
+api_router.include_router(agenda_configuracion.router)
+api_router.include_router(agenda_espacios.router)
+api_router.include_router(agenda_bloqueos.router)
+api_router.include_router(agenda_profesionales.router)
+api_router.include_router(agenda_disponibilidad.router)
+api_router.include_router(agenda_turnos.router)

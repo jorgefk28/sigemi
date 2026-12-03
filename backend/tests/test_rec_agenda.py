@@ -888,7 +888,7 @@ def test_profesionales_lista_solo_bioquimicos_con_registro(
 ) -> None:
     admin = usuario_factory(roles=("administrador",))
     usuario, profesional = _profesional(db, usuario_factory)
-    usuario_factory(roles=("bioquimico",))  # sin fila en `profesional`
+    sin_perfil = usuario_factory(roles=("bioquimico",))  # sin fila en `profesional`
 
     response = agenda_client.get(
         PROFESIONALES_URL, headers=_headers(agenda_client, admin.correo_electronico)
@@ -897,8 +897,10 @@ def test_profesionales_lista_solo_bioquimicos_con_registro(
     assert response.status_code == 200, response.text
     cuerpo = response.json()
     assert set(cuerpo) == {"items", "total", "limit", "offset"}
-    assert cuerpo["total"] == 1
-    fila = cuerpo["items"][0]
+    # La base de desarrollo esta sembrada (feature 09): membresia, no conteo absoluto.
+    assert cuerpo["total"] >= 1
+    assert str(sin_perfil.id) not in {item["usuario_id"] for item in cuerpo["items"]}
+    fila = next(item for item in cuerpo["items"] if item["id"] == str(profesional.id))
     assert fila["id"] == str(profesional.id)
     assert fila["usuario_id"] == str(usuario.id)
     assert fila["matricula"] == "MP-1234"
