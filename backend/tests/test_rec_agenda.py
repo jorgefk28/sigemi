@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, date, datetime
 
 import pytest
 from fastapi import FastAPI
@@ -31,18 +32,21 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.v1 import agenda_configuracion, agenda_espacios
+from app.api.v1 import agenda_bloqueos, agenda_configuracion, agenda_espacios
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.db.session import get_db
-from app.models.agenda import ConfiguracionAgenda
+from app.models.agenda import ConfiguracionAgenda, Turno
 from app.models.audit import Auditoria
+from app.models.clinical import Paciente
 
 LOGIN_URL = f"{settings.api_v1_prefix}/auth/login"
 CONFIG_URL = f"{settings.api_v1_prefix}/configuracion-agenda"
 ESPACIOS_URL = f"{settings.api_v1_prefix}/espacios-atencion"
 GRUPOS_URL = f"{settings.api_v1_prefix}/grupos-espacio"
 TIPOS_BLOQUEO_URL = f"{settings.api_v1_prefix}/tipos-bloqueo"
+PERIODOS_URL = f"{settings.api_v1_prefix}/periodos-inhabilitados"
+BLOQUEOS_URL = f"{settings.api_v1_prefix}/bloqueos-agenda"
 
 
 CAMPOS_CONFIG = {
@@ -97,6 +101,7 @@ def agenda_client(db: Session) -> Iterator[TestClient]:
         agenda_configuracion.router, prefix=settings.api_v1_prefix
     )
     application.include_router(agenda_espacios.router, prefix=settings.api_v1_prefix)
+    application.include_router(agenda_bloqueos.router, prefix=settings.api_v1_prefix)
 
     def _override_get_db():
         yield db
@@ -528,3 +533,284 @@ def test_espacios_y_catalogos_son_solo_administrador(
     )
     assert agenda_client.get(GRUPOS_URL, headers=headers).status_code == 403
     assert agenda_client.get(TIPOS_BLOQUEO_URL, headers=headers).status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# REC-U10 · pestañas Periodos inhabilitados y Bloqueos (UCE-REC-30 pasos 6-7)
+# ---------------------------------------------------------------------------
+
+
+def _tipo_bloqueo(agenda_client: TestClient, headers: dict[str, str]) -> str:
+    response = agenda_client.post(
+        TIPOS_BLOQUEO_URL,
+        json={"nombre": "Feriado", "descripcion": None},
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def _periodo_valido(tipo_id: str, **sobrecarga) -> dict:
+    datos = {
+        "tipo_bloqueo_id": tipo_id,
+        "fecha_inicio": "2026-12-25",
+        "fecha_fin": "2026-12-25",
+        "hora_inicio": None,
+        "hora_fin": None,
+        "motivo": "Navidad",
+        "recurrencia": "anual",
+    }
+    datos.update(sobrecarga)
+    return datos
+
+
+def test_periodo_alta_listado_y_solapamiento_informado(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    tipo = _tipo_bloqueo(agenda_client, headers)
+
+    primero = agenda_client.post(
+        PERIODOS_URL, json=_periodo_valido(tipo), headers=headers
+    )
+    assert primero.status_code == 201, primero.text
+    assert primero.json()["solapamientos"] == []
+    assert primero.json()["tipo_bloqueo_nombre"] == "Feriado"
+    assert primero.json()["estado"] == "activo"
+
+    # UCE-REC-30 excepción paso 6: the overlap is informed, not rejected.
+    segundo = agenda_client.post(
+        PERIODOS_URL,
+        json=_periodo_valido(tipo, fecha_inicio="2026-12-24"),
+        headers=headers,
+    )
+    assert segundo.status_code == 201, segundo.text
+    assert [s["id"] for s in segundo.json()["solapamientos"]] == [primero.json()["id"]]
+
+    listado = agenda_client.get(PERIODOS_URL, headers=headers)
+    assert listado.status_code == 200, listado.text
+    assert set(listado.json()) == {"items", "total", "limit", "offset"}
+    assert listado.json()["total"] == 2
+
+
+def test_periodo_rango_invertido_y_horas_a_medias_rechazan(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    tipo = _tipo_bloqueo(agenda_client, headers)
+
+    invertido = agenda_client.post(
+        PERIODOS_URL,
+        json=_periodo_valido(tipo, fecha_inicio="2026-12-26", fecha_fin="2026-12-25"),
+        headers=headers,
+    )
+    media_hora = agenda_client.post(
+        PERIODOS_URL,
+        json=_periodo_valido(tipo, hora_inicio="08:00", hora_fin=None),
+        headers=headers,
+    )
+
+    assert invertido.status_code == 400
+    assert invertido.json()["campo"] == "fecha_fin"
+    assert media_hora.status_code == 400
+    assert media_hora.json()["campo"] == "hora_fin"
+
+
+def test_periodo_recurrencia_y_tipo_inexistente_rechazan(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    tipo = _tipo_bloqueo(agenda_client, headers)
+
+    recurrencia = agenda_client.post(
+        PERIODOS_URL,
+        json=_periodo_valido(tipo, recurrencia="mensual"),
+        headers=headers,
+    )
+    inexistente = agenda_client.post(
+        PERIODOS_URL,
+        json=_periodo_valido(str(uuid.uuid4())),
+        headers=headers,
+    )
+
+    assert recurrencia.status_code == 400
+    assert recurrencia.json()["campo"] == "recurrencia"
+    assert inexistente.status_code == 400
+    assert inexistente.json()["campo"] == "tipo_bloqueo_id"
+
+
+def test_periodo_baja_logica_auditada(
+    agenda_client: TestClient, db: Session, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    tipo = _tipo_bloqueo(agenda_client, headers)
+    periodo = agenda_client.post(
+        PERIODOS_URL, json=_periodo_valido(tipo), headers=headers
+    ).json()
+
+    baja = agenda_client.post(f"{PERIODOS_URL}/{periodo['id']}/baja", headers=headers)
+
+    assert baja.status_code == 200, baja.text
+    assert baja.json()["estado"] == "inactivo"
+    eventos = [
+        evento
+        for evento in db.scalars(select(Auditoria)).all()
+        if evento.entidad_afectada == "periodo_inhabilitado"
+    ]
+    assert [evento.accion for evento in eventos] == ["crear", "modificar"]
+
+
+def test_bloqueo_dia_completo_sin_turnos_activos_se_crea(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    tipo = _tipo_bloqueo(agenda_client, headers)
+
+    alta = agenda_client.post(
+        BLOQUEOS_URL,
+        json={
+            "tipo_bloqueo_id": tipo,
+            "fecha_inicio": "2026-12-24",
+            "fecha_fin": "2026-12-24",
+            "hora_inicio": None,
+            "hora_fin": None,
+            "motivo": "Nochebuena",
+        },
+        headers=headers,
+    )
+
+    assert alta.status_code == 201, alta.text
+    cuerpo = alta.json()
+    assert cuerpo["estado"] == "activo"
+    assert cuerpo["espacio_id"] is None
+    assert cuerpo["grupo_espacio_id"] is None
+
+
+def test_bloqueo_con_turnos_activos_se_rechaza(
+    agenda_client: TestClient, db: Session, usuario_factory
+) -> None:
+    """UCE-REC-08 excepción paso 6: active turnos stop the block."""
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    tipo = _tipo_bloqueo(agenda_client, headers)
+    paciente = _paciente(db)
+    db.add(
+        Turno(
+            paciente_id=paciente.id,
+            fecha_hora=datetime(2026, 12, 24, 11, 0, tzinfo=UTC),
+            telefono_contacto="1112345678",
+            estado="confirmado",
+        )
+    )
+    db.flush()
+
+    alta = agenda_client.post(
+        BLOQUEOS_URL,
+        json={
+            "tipo_bloqueo_id": tipo,
+            "fecha_inicio": "2026-12-24",
+            "fecha_fin": "2026-12-24",
+            "motivo": "Nochebuena",
+        },
+        headers=headers,
+    )
+
+    assert alta.status_code == 400, alta.text
+    assert "turnos activos" in alta.json()["detail"]
+
+
+def test_bloqueo_espacio_y_grupo_son_excluyentes(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    tipo = _tipo_bloqueo(agenda_client, headers)
+    grupo = agenda_client.post(GRUPOS_URL, json=_grupo_valido(), headers=headers).json()
+    espacio = agenda_client.post(
+        ESPACIOS_URL, json=_espacio_valido(), headers=headers
+    ).json()
+
+    response = agenda_client.post(
+        BLOQUEOS_URL,
+        json={
+            "tipo_bloqueo_id": tipo,
+            "espacio_id": espacio["id"],
+            "grupo_espacio_id": grupo["id"],
+            "fecha_inicio": "2026-12-24",
+            "fecha_fin": "2026-12-24",
+            "motivo": "Mantenimiento",
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["campo"] == "grupo_espacio_id"
+
+
+def test_desbloqueo_marca_inactivo_y_audita(
+    agenda_client: TestClient, db: Session, usuario_factory
+) -> None:
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    tipo = _tipo_bloqueo(agenda_client, headers)
+    bloqueo = agenda_client.post(
+        BLOQUEOS_URL,
+        json={
+            "tipo_bloqueo_id": tipo,
+            "fecha_inicio": "2026-12-24",
+            "fecha_fin": "2026-12-24",
+            "motivo": "Nochebuena",
+        },
+        headers=headers,
+    ).json()
+
+    desbloqueo = agenda_client.post(
+        f"{BLOQUEOS_URL}/{bloqueo['id']}/desbloquear", headers=headers
+    )
+    repetido = agenda_client.post(
+        f"{BLOQUEOS_URL}/{bloqueo['id']}/desbloquear", headers=headers
+    )
+
+    assert desbloqueo.status_code == 200, desbloqueo.text
+    assert desbloqueo.json()["estado"] == "inactivo"
+    # UCE-REC-27 excepción paso 6: an already-unblocked range is not a change.
+    assert repetido.status_code == 200
+    eventos = [
+        evento
+        for evento in db.scalars(select(Auditoria)).all()
+        if evento.entidad_afectada == "bloqueo_agenda"
+    ]
+    # `bloquear` is the audit action of the closed catalog for REC-08 paso 8.
+    assert [evento.accion for evento in eventos] == ["bloquear", "modificar"]
+
+
+def test_periodos_y_bloqueos_son_solo_administrador(
+    agenda_client: TestClient, usuario_factory
+) -> None:
+    bioquimico = usuario_factory(roles=("bioquimico",))
+    headers = _headers(agenda_client, bioquimico.correo_electronico)
+
+    assert agenda_client.get(PERIODOS_URL, headers=headers).status_code == 403
+    assert agenda_client.get(BLOQUEOS_URL, headers=headers).status_code == 403
+
+
+def _paciente(db: Session, dni: str = "30123456") -> Paciente:
+    """A minimal active patient, enough to own a turno."""
+    paciente = Paciente(
+        numero_registro=f"PAC-{dni}",
+        dni=dni,
+        nombre="Ana",
+        apellido="Pérez",
+        fecha_nacimiento=date(1990, 5, 4),
+        telefono="1112345678",
+        estado="activo",
+        nivel_registro="completo",
+    )
+    db.add(paciente)
+    db.flush()
+    return paciente

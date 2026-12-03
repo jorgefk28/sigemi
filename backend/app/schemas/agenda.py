@@ -11,7 +11,7 @@ the automatic ``422`` (AGENTS.md, response contract).
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, time
+from datetime import date, datetime, time
 
 from pydantic import BaseModel, ConfigDict
 
@@ -148,3 +148,118 @@ class TipoBloqueoUpdate(BaseModel):
 
 class TipoBloqueoList(Paginacion):
     items: list[TipoBloqueoRead]
+
+
+class Solapamiento(BaseModel):
+    """One existing row that overlaps the range being saved.
+
+    UCE-REC-30 excepciones de los pasos 6 y 7 say the overlap is *informed*
+    and the Administrator decides whether to keep both, so it travels inside
+    the ``201`` representation instead of rejecting the request.
+    """
+
+    id: uuid.UUID
+    fecha_inicio: date
+    fecha_fin: date
+    hora_inicio: time | None
+    hora_fin: time | None
+    motivo: str
+
+
+class PeriodoInhabilitadoRead(BaseModel):
+    """A declared unavailable period (level 3 ``periodo_inhabilitado``)."""
+
+    id: uuid.UUID
+    tipo_bloqueo_id: uuid.UUID
+    tipo_bloqueo_nombre: str
+    usuario_id: uuid.UUID
+    fecha_inicio: date
+    fecha_fin: date
+    hora_inicio: time | None
+    hora_fin: time | None
+    motivo: str
+    recurrencia: str
+    estado: str
+    solapamientos: list[Solapamiento] = []
+
+
+class PeriodoInhabilitadoCreate(BaseModel):
+    """Payload for a new unavailable period (UCE-REC-30 paso 6)."""
+
+    tipo_bloqueo_id: uuid.UUID
+    fecha_inicio: date
+    fecha_fin: date
+    hora_inicio: time | None = None
+    hora_fin: time | None = None
+    motivo: str
+    recurrencia: str = "ninguna"
+
+
+class PeriodoInhabilitadoUpdate(BaseModel):
+    """Partial modification of an unavailable period."""
+
+    tipo_bloqueo_id: uuid.UUID | None = None
+    fecha_inicio: date | None = None
+    fecha_fin: date | None = None
+    hora_inicio: time | None = None
+    hora_fin: time | None = None
+    motivo: str | None = None
+    recurrencia: str | None = None
+
+
+class PeriodoInhabilitadoList(Paginacion):
+    items: list[PeriodoInhabilitadoRead]
+
+
+class BloqueoAgendaRead(BaseModel):
+    """An explicit agenda block (level 3 ``bloqueo_agenda``)."""
+
+    id: uuid.UUID
+    tipo_bloqueo_id: uuid.UUID
+    tipo_bloqueo_nombre: str
+    espacio_id: uuid.UUID | None
+    espacio_nombre: str | None
+    grupo_espacio_id: uuid.UUID | None
+    grupo_espacio_nombre: str | None
+    usuario_id: uuid.UUID
+    fecha_inicio: date
+    fecha_fin: date
+    hora_inicio: time | None
+    hora_fin: time | None
+    motivo: str
+    estado: str
+    solapamientos: list[Solapamiento] = []
+
+
+class BloqueoAgendaCreate(BaseModel):
+    """Payload for a new block (UCE-REC-08 pasos 3-5, UCE-REC-30 paso 7).
+
+    ``espacio_id`` and ``grupo_espacio_id`` are both optional and mutually
+    exclusive: a block is global, on one space, or on one group.
+    """
+
+    tipo_bloqueo_id: uuid.UUID
+    espacio_id: uuid.UUID | None = None
+    grupo_espacio_id: uuid.UUID | None = None
+    fecha_inicio: date
+    fecha_fin: date
+    hora_inicio: time | None = None
+    hora_fin: time | None = None
+    motivo: str
+
+
+class BloqueoAgendaUpdate(BaseModel):
+    """Partial modification of a block."""
+
+    tipo_bloqueo_id: uuid.UUID | None = None
+    espacio_id: uuid.UUID | None = None
+    grupo_espacio_id: uuid.UUID | None = None
+    fecha_inicio: date | None = None
+    fecha_fin: date | None = None
+    hora_inicio: time | None = None
+    hora_fin: time | None = None
+    motivo: str | None = None
+
+
+class BloqueoAgendaList(Paginacion):
+    items: list[BloqueoAgendaRead]
