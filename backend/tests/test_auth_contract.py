@@ -40,3 +40,13 @@ def test_me_requires_a_bearer_token(client: TestClient) -> None:
 
     assert without_header.status_code == 401
     assert wrong_scheme.status_code == 401
+
+
+def test_missing_token_answers_spanish_detail(client: TestClient) -> None:
+    """The 401 body is the Spanish contract, not the framework's English text."""
+    for headers in ({}, {"Authorization": "token-without-bearer"}):
+        response = client.get("/api/v1/auth/me", headers=headers)
+
+        assert response.status_code == 401
+        assert response.headers.get("WWW-Authenticate") == "Bearer"
+        assert response.json() == {"detail": "Credenciales inválidas"}

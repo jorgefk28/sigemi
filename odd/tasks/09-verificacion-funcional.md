@@ -129,3 +129,35 @@ resultados-abm.md` con la tabla operación-a-operación y todo hallazgo con evid
   - Pendiente para el owner: decisión A-03 (perfil profesional), puerto 8000 vs Portainer,
     privilegios del rol `profesor`, y T1d (3 asertos frágiles en `test_diag_analisis.py`,
     archivo en edición por la lane de feature 08).
+
+- **L4 — Re-derivación E2E en lane L1** (2026-12-03, rama `feat/l1-estabilizacion`,
+  base `sigemi_l1`): el informe `/tmp/opencode/sigemi-e2e/resultados-abm.md` se perdió con
+  un reinicio, así que las fallas se re-derivaron empíricamente con una sonda nueva,
+  `backend/tests/test_e2e_abm.py` (24 pruebas sobre `TestClient` contra la API pública):
+  login form-encoded, contrato 4xx/5xx, sobre de paginación y tope 100, y los flujos ABM de
+  usuarios, pacientes, catálogos, indicaciones, lista de espera, fichas y análisis
+  (`pendiente → en_proceso → terminado → validado`, OTP, addendum, rechazo).
+  **Fallas confirmadas y corregidas**:
+  1. Un request sin token o con esquema distinto de `Bearer` respondía
+     `401 {"detail":"Not authenticated"}` en inglés, porque `OAuth2PasswordBearer`
+     cortaba antes de `get_current_user`. Corregido con `auto_error=False` y el `401`
+     español del contrato, que conserva `WWW-Authenticate: Bearer`
+     (commit `5589e9c`; test en `test_auth_contract.py`).
+  2. Una ruta inexistente respondía `404 {"detail":"Not Found"}` en inglés. Corregido con
+     un handler de `404` que traduce sólo el texto por defecto y preserva el `detail`
+     español de los `404` de los endpoints (commit `5bcf756`; test en `test_health.py`).
+  **Re-derivadas, no corregidas**:
+  - **A-03 / G5 (bloqueante, decisión del owner)**: no existe alta de `profesional`
+    (`matrícula`, `especialidad`) en la API ni la define un paso de UCE-SEG-02. La cadena
+    clínica completa sólo se ejerció sembrando una fila `profesional` en la prueba; un
+    usuario real sin perfil sigue recibiendo
+    `400 {"detail":"El usuario no tiene perfil profesional; pedile al administrador que lo cargue","campo":"profesional"}`.
+    No se inventó endpoint (scope guard).
+  - `POST /lista-espera` → `405` español: ya corregido en T1e; la sonda lo fija.
+  - El rol `profesor` recibe `403` en los 8 módulos entregados; se fija como contrato
+    actual, pero sus privilegios siguen sin definición de nivel 1.
+  **Asunción**: las pruebas siembran el `profesional` del bioquímico directamente en la
+  sesión de test (no por API) porque el alta no existe; es dato de prueba, no funcionalidad.
+  **Verificación observada**: `.venv/bin/python -m pytest` → `554 passed, 1 warning` (123.4 s,
+  `sigemi_l1`); `.venv/bin/python -m ruff check .` → `All checks passed!`;
+  `.venv/bin/python -m ruff format --check .` → `95 files already formatted`.

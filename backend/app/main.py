@@ -24,6 +24,22 @@ async def _method_not_allowed(request: Request, exc: Exception) -> JSONResponse:
     )
 
 
+async def _not_found(request: Request, exc: Exception) -> JSONResponse:
+    """Translate the router's default 404 into the Spanish response contract.
+
+    Endpoints that raise ``404`` with their own Spanish detail keep it; only the
+    framework default (``"Not Found"``) is replaced.
+    """
+    detalle = getattr(exc, "detail", None)
+    if detalle in (None, "Not Found"):
+        detalle = "Ruta no encontrada"
+    return JSONResponse(
+        {"detail": detalle},
+        status_code=404,
+        headers=getattr(exc, "headers", None),
+    )
+
+
 def create_app() -> FastAPI:
     """Build the SIGEMI API application."""
 
@@ -43,6 +59,7 @@ def create_app() -> FastAPI:
     )
 
     application.add_exception_handler(405, _method_not_allowed)
+    application.add_exception_handler(404, _not_found)
 
     application.include_router(api_router, prefix=settings.api_v1_prefix)
 

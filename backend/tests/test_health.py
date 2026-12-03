@@ -23,3 +23,12 @@ def test_method_mismatch_answers_spanish_detail() -> None:
 
     assert response.status_code == 405
     assert response.json() == {"detail": "Método no permitido"}
+
+
+def test_unknown_route_answers_spanish_detail() -> None:
+    """The framework's default 404 is English; the contract is Spanish."""
+    client = TestClient(app)
+    response = client.get("/api/v1/no-existe")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Ruta no encontrada"}
