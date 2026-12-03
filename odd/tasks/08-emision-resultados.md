@@ -559,3 +559,34 @@ verdes tras el fix. `pytest -q` suite completa exit 0 (531); `ruff check .` limp
 Archivos: `app/api/v1/portal.py` (auditoria del portal), `tests/test_portal.py` (3 tests
 nuevos + helper `_auditorias_del_portal`), `tests/test_diag_informes.py` (pin extendido).
 Rama `feat/l2-cierre-293`, sin push ni merge (queda para el integrador).
+
+### L12 — Retry del review nativo: outcome tipado y findings de ambos lentes (2026-12-03)
+
+El owner pidió reintentar el review (D3). El candidato completo excedió el presupuesto de
+contexto (`lens_context_budget_exceeded`) y se dividió: se abrió transacción real sobre el
+slice backend `ce591e0` (lineage `review-7cd5eb6dd382a4d0`, tier high, lentes
+risk+resilience, consentimiento `granted` declarado). Hallazgo de config corregido por el
+integrador: los agents de review instalados no tenían modelo asignado; se les asignó
+`opencode-go/glm-5.3` y los reviewers corrieron completos. La CAPTURA nativa fue rechazada
+por el transport ("active runtime not eligible for immutable receipt review"): los dos
+slots quedaron declarados `unachievable` con causa registrada, autoridad preservada y
+withdraw disponible. El owner decidió **continuar sin reportar** el defecto (2026-12-03,
+segunda vez; distinto del defecto de negociación de L9).
+
+Findings de los reviewers (informativos, NO admitidos como autoridad nativa; dos
+corridas del lente risk y una del lente resilience, inspección completa de los 21 paths):
+
+- **CRÍTICOS (resilience, causados por el candidato):** (1) el retry de WhatsApp reenvía el
+  código capturado al encolar; si `reenviar-otp` rotó el código dentro de la ventana de
+  backoff, el retry entrega un código muerto por ~31 min (`tasks/notificaciones.py:42`);
+  (2) la exhaustión terminal de reintentos no persiste ni alerta nada: el OTP queda
+  vigente-pero-no-entregado hasta 7 días sin señal visible (`tasks/notificaciones.py:44-49`);
+  (3) el PDF usa Helvetica (latin-1 puro): un carácter fuera de latin-1 en texto libre
+  rompe `validar` con 500 no manejado — regresión contra la línea base
+  (`services/informes.py:136-180`).
+- **RISK: cero BLOCKER/CRITICAL**; warnings de endurecimiento (WhatsApp fail-open sin
+  guard de entorno, OTP como SHA-256 sin sal, token de descarga en URL y sesión no
+  monouso, rotación de beat sin auditar — parcialmente mejorado por L2).
+
+Decisión del integrador: los tres CRÍTICOS con causa determinista se corrigen en una
+lane acotada (RED→GREEN, un writer); los WARNING quedan como follow-ups registrados.
