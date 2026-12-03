@@ -201,6 +201,14 @@ tarea; nunca se persiste en claro.
   descarga; el contrato sólo fija el 403.
 - **A17** — El nombre del archivo descargado es el del contrato:
   `informe-resultados.pdf`.
+- **A18** — Actor de las filas de auditoría del portal (2026-12-03, cierre 2.9.3): el nivel 3
+  exige `auditoria.usuario_id` NOT NULL («quién ejecutó la acción») y el paciente del portal
+  es anónimo (ACT-04); las filas del portal (`validar` fallido, `validar` exitoso, descarga)
+  referencian al **bioquímico validador** — dueño de la cadena de emisión y disparador del
+  2.9.3 — mientras la IP del paciente vive en `direccion_ip`. El catálogo cerrado de `accion`
+  no tiene «intento fallido»: se registra como `consultar`, que nunca afirma `acceder` ni un
+  bloqueo que no ocurrió. Un actor explícito para eventos anónimos (`usuario_id` nullable o
+  cuenta «portal») es decisión de nivel 3 y queda como hueco reportado, no resuelto acá.
 
 ---
 
