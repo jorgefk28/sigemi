@@ -409,3 +409,60 @@ def test_el_codigo_viaja_solo_en_el_mensaje_y_se_guarda_como_hash(
     assert fila_otp.codigo != codigo.group(1)
     assert len(fila_otp.codigo) == 64
     assert fila_otp.codigo == hashlib.sha256(codigo.group(1).encode()).hexdigest()
+
+
+def test_un_texto_con_caracteres_tipograficos_no_rompe_el_pdf(
+    client: TestClient,
+    db: Session,
+    usuario_factory,
+    informes_scratch: Path,
+    modo_dev: None,
+) -> None:
+    """C3: Helvetica sólo codifica latin-1; el texto libre se sanea.
+
+    Un carácter fuera de latin-1 (comilla curva, raya) en un campo libre
+    hacía que el render lanzara y ``validar`` respondiera 500 sin
+    manejar, antes del commit. El saneo translitera a latin-1 seguro y
+    nunca lanza.
+    """
+    _, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
+        client, db, usuario_factory
+    )
+    # Un carácter sin equivalente latin-1 (emoji) en otro campo libre: el
+    # saneo nunca lanza, reemplaza.
+    paciente.obra_social = "OSDE 🍄"
+    db.flush()
+
+    analisis_id = _ingresar_muestra(
+        client, headers, paciente, tipo_analisis, tipo_muestra
+    )["analisis"]["id"]
+    for estado, hallazgos in (
+        ("en_proceso", [{"tipo_hallazgo": "examen_directo", "dato": "Sin hifas"}]),
+        (
+            "terminado",
+            [{"tipo_hallazgo": "cultivo", "dato": "prueba “quote” — em-dash"}],
+        ),
+    ):
+        avance = client.patch(
+            f"{ANALISIS_URL}/{analisis_id}/estado",
+            json={"estado": estado, "hallazgos": hallazgos},
+            headers=headers,
+        )
+        assert avance.status_code == 200, avance.text
+
+    validado = client.post(f"{ANALISIS_URL}/{analisis_id}/validar", headers=headers)
+    assert validado.status_code == 200, validado.text
+
+    id_uuid = uuid.UUID(analisis_id)
+    informe = db.scalar(
+        select(InformeResultados).where(InformeResultados.analisis_id == id_uuid)
+    )
+    assert informe is not None
+    contenido = ruta_de_informe(informe).read_bytes()
+    assert contenido.startswith(b"%PDF")
+    assert informe.hash_archivo == hashlib.sha256(contenido).hexdigest()
+
+    # El texto sobrevive transliterado: comillas rectas y guion.
+    texto = _texto_pdf(contenido)
+    assert 'prueba "quote" - em-dash' in texto
+    assert "OSDE" in texto
