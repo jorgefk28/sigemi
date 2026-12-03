@@ -619,3 +619,47 @@ integrador prefiere hacerlo él, todo el contrato ya está fijado por estos test
 
 Verificación: `pytest tests/test_lab_reporte.py` → 7 passed; ruff check/format
 en verde.
+
+---
+
+### L8 — Alineación con el contrato congelado por la lane de pantallas (2026-12-03)
+
+La lane `feat/lab-fase1-pantallas` ya publicó su cliente (`frontend/src/api/
+insumos.ts`) contra A8 y fijó la forma exacta de los payloads/respuestas. El
+backend se ajustó para ser un superset que satisface ambos contratos, sin
+cambiar ninguna regla de nivel 1:
+
+- **Una sola escritura de movimientos**: `POST /movimientos-inventario` con cuerpo
+  discriminado por `tipo_movimiento` (`ingreso` | `retiro` | `devolucion`). Los
+  tres sub-paths (`/ingresos`, `/retiros`, `/devoluciones`) siguen existiendo y
+  llaman a los mismos servicios. El ingreso sigue exigiendo administrador también
+  por el cuerpo unificado (403 en español), y los campos faltantes por tipo
+  responden `400` + `campo`, nunca el `422` automático.
+- **Una sola fila de movimiento**: `MovimientoFila` incluye `usuario_nombre`,
+  `insumo_nombre`, `unidad_medida`, `ubicacion_nombre` y `analisis_destino`
+  compuesto por el backend (`«Tipo (dd/mm/aaaa)»` o «Práctica educativa»), porque
+  el nivel 3 no tiene código de análisis. Es la fila de la tabla, la del toast y
+  la respuesta de las tres escrituras.
+- **Insumos con derivaciones en el listado**: `categoria_nombre`,
+  `ubicacion_nombre`, `stock_actual`, `lotes` y `lote_sugerido` viajan también en
+  el listado (tres consultas en total, sin N+1), porque LAB-U01 muestra stock y
+  vencimientos en la grilla y las pantallas tipan un solo `InsumoApi`.
+- **Alertas con su comparación**: cada ítem agrega `unidad_medida`,
+  `umbral_minimo` y `dias_alerta_vencimiento`.
+- **`PATCH /insumos/{id}/umbrales` responde el insumo completo**, porque el
+  diálogo reemplaza la fila con la respuesta.
+- **Reactivación por `PATCH` con `estado`** en insumos, categorías y ubicaciones
+  (la baja sigue siendo `POST .../baja`). Asunción registrada: el nivel 1 no
+  menciona reactivación, pero «modificar» la cubre y la pantalla de catálogos la
+  ofrece; ambas transiciones auditan `modificar`.
+- Devolución: el campo se llama `devolucion_referencia_id`, como la columna del
+  nivel 3 y el cliente de pantallas.
+- Retiro: `insumo_id` es opcional en el cuerpo; el servicio lo resuelve del lote.
+
+Verificación: `pytest -q` → suite completa verde (exit 0), 31 tests en
+`tests/test_lab_movimientos.py`; `ruff check .` y `ruff format --check .` verdes.
+
+**Costura final del integrador** (una sola pasada): agregar a `router.py`
+`insumos`, `categorias_insumos`, `ubicaciones` y `movimientos`; y en
+`reportes.py` habilitar `inventario` con `resumen()`/`generar_reporte()` de
+`services/insumos_reporte.py` + el setting `reportes_dir` (G5).

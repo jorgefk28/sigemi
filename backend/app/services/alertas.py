@@ -14,6 +14,9 @@ Two definitions, both derived at read time — nothing is persisted:
 Both are restricted to active insumos: a deactivated insumo is out of the
 operational inventory (UCE-LAB-06 postcondición) and must not drive purchasing
 or disposal actions. The ``estado`` column of the lot is never consulted (A4).
+
+Every item carries the insumo's thresholds and unit, so LAB-U12 and the Panel
+render the comparison («stock 2 de mínimo 5») without a second request.
 """
 
 from __future__ import annotations
@@ -65,17 +68,17 @@ def _condiciones_comunes() -> list:
     return [Insumo.estado == EstadoActivo.ACTIVO.value]
 
 
-def _alertas_vencimiento(db: Session, hoy: date) -> list[AlertaItem]:
+def stocks(db: Session, insumos: list[Insumo]) -> dict:
+    """Bulk derived stock for the insumos of the feed."""
+    from app.services.insumos import stocks_de_insumos
+
+    return stocks_de_insumos(db, [insumo.id for insumo in insumos])
+
+
+def _alertas_vencimiento(db: Session, hoy: date, stocks_map: dict) -> list[AlertaItem]:
     """One item per (insumo, lote) pair inside the expiry window."""
     filas = db.execute(
-        select(
-            Insumo.id,
-            Insumo.nombre,
-            Lote.id,
-            Lote.numero_lote,
-            Lote.fecha_vencimiento,
-            Lote.cantidad_actual,
-        )
+        select(Insumo, Lote)
         .join(Lote, Lote.insumo_id == Insumo.id)
         .where(
             *_condiciones_comunes(),
@@ -86,32 +89,28 @@ def _alertas_vencimiento(db: Session, hoy: date) -> list[AlertaItem]:
         .order_by(Lote.fecha_vencimiento, Insumo.nombre)
     ).all()
 
-    from app.services.insumos import stock_actual
-
-    items: list[AlertaItem] = []
-    for fila in filas:
-        insumo_id, nombre, lote_id, numero, vencimiento, cantidad = fila
-        items.append(
-            AlertaItem(
-                tipo=ALERTA_VENCIMIENTO,
-                insumo_id=insumo_id,
-                insumo_nombre=nombre,
-                stock_actual=stock_actual(db, insumo_id),
-                lote_id=lote_id,
-                numero_lote=numero,
-                fecha_vencimiento=vencimiento,
-                cantidad_lote=Decimal(cantidad),
-                vencido=vencimiento < hoy,
-            )
+    return [
+        AlertaItem(
+            tipo=ALERTA_VENCIMIENTO,
+            insumo_id=insumo.id,
+            insumo_nombre=insumo.nombre,
+            unidad_medida=insumo.unidad_medida,
+            stock_actual=stocks_map.get(insumo.id, Decimal("0")),
+            umbral_minimo=insumo.umbral_minimo,
+            dias_alerta_vencimiento=insumo.dias_alerta_vencimiento,
+            lote_id=lote.id,
+            numero_lote=lote.numero_lote,
+            fecha_vencimiento=lote.fecha_vencimiento,
+            cantidad_lote=Decimal(lote.cantidad_actual),
+            vencido=lote.fecha_vencimiento < hoy,
         )
-    return items
+        for insumo, lote in filas
+    ]
 
 
-def _alertas_stock(db: Session) -> list[AlertaItem]:
+def _alertas_stock(db: Session, stocks_map: dict) -> list[AlertaItem]:
     """One item per active insumo whose derived stock reached its threshold."""
-    from app.services.insumos import stock_actual
-
-    filas = db.scalars(
+    insumos = db.scalars(
         select(Insumo)
         .where(*_condiciones_comunes(), condicion_bajo_umbral())
         .order_by(Insumo.nombre)
@@ -122,9 +121,12 @@ def _alertas_stock(db: Session) -> list[AlertaItem]:
             tipo=ALERTA_STOCK,
             insumo_id=insumo.id,
             insumo_nombre=insumo.nombre,
-            stock_actual=stock_actual(db, insumo.id),
+            unidad_medida=insumo.unidad_medida,
+            stock_actual=stocks_map.get(insumo.id, Decimal("0")),
+            umbral_minimo=insumo.umbral_minimo,
+            dias_alerta_vencimiento=insumo.dias_alerta_vencimiento,
         )
-        for insumo in filas
+        for insumo in insumos
     ]
 
 
@@ -139,7 +141,10 @@ def listar_alertas(
     inventory is far below the size where a SQL UNION would pay for itself.
     """
     hoy = date.today()
-    vencimiento = _alertas_vencimiento(db, hoy)
-    stock = _alertas_stock(db)
+    activos = list(db.scalars(select(Insumo).where(*_condiciones_comunes())).all())
+    stocks_map = stocks(db, activos)
+
+    vencimiento = _alertas_vencimiento(db, hoy, stocks_map)
+    stock = _alertas_stock(db, stocks_map)
     total = len(vencimiento) + len(stock)
     return (vencimiento + stock)[offset : offset + limit], total

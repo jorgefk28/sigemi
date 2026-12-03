@@ -655,7 +655,7 @@ def test_selector_de_retiros_muestra_saldo_devolvible(
 
     client.post(
         f"{MOVIMIENTOS_URL}/devoluciones",
-        json={"retiro_referencia_id": str(retiro.id), "cantidad": "1"},
+        json={"devolucion_referencia_id": str(retiro.id), "cantidad": "1"},
         headers=headers,
     )
 
@@ -667,7 +667,7 @@ def test_selector_de_retiros_muestra_saldo_devolvible(
         "id",
         "fecha",
         "cantidad",
-        "usuario",
+        "usuario_nombre",
         "insumo_nombre",
         "numero_lote",
         "saldo_devolvible",
@@ -689,7 +689,7 @@ def test_devolucion_incrementa_el_lote_y_referencia_al_retiro(
 
     response = client.post(
         f"{MOVIMIENTOS_URL}/devoluciones",
-        json={"retiro_referencia_id": str(retiro.id), "cantidad": "3"},
+        json={"devolucion_referencia_id": str(retiro.id), "cantidad": "3"},
         headers=_headers(_token(client, bioquimico.correo_electronico)),
     )
 
@@ -717,7 +717,7 @@ def test_devolucion_rechaza_lo_que_supera_el_saldo(
 
     excesiva = client.post(
         f"{MOVIMIENTOS_URL}/devoluciones",
-        json={"retiro_referencia_id": str(retiro.id), "cantidad": "5"},
+        json={"devolucion_referencia_id": str(retiro.id), "cantidad": "5"},
         headers=headers,
     )
     assert excesiva.status_code == 400, excesiva.text
@@ -728,14 +728,14 @@ def test_devolucion_rechaza_lo_que_supera_el_saldo(
     for _ in range(2):
         parcial = client.post(
             f"{MOVIMIENTOS_URL}/devoluciones",
-            json={"retiro_referencia_id": str(retiro.id), "cantidad": "2"},
+            json={"devolucion_referencia_id": str(retiro.id), "cantidad": "2"},
             headers=headers,
         )
         assert parcial.status_code == 201, parcial.text
 
     tercera = client.post(
         f"{MOVIMIENTOS_URL}/devoluciones",
-        json={"retiro_referencia_id": str(retiro.id), "cantidad": "1"},
+        json={"devolucion_referencia_id": str(retiro.id), "cantidad": "1"},
         headers=headers,
     )
     assert tercera.status_code == 400
@@ -760,19 +760,19 @@ def test_devolucion_rechaza_referencias_invalidas(
 
     inexistente = client.post(
         f"{MOVIMIENTOS_URL}/devoluciones",
-        json={"retiro_referencia_id": str(uuid.uuid4()), "cantidad": "1"},
+        json={"devolucion_referencia_id": str(uuid.uuid4()), "cantidad": "1"},
         headers=headers,
     )
     assert inexistente.status_code == 400
-    assert inexistente.json()["campo"] == "retiro_referencia_id"
+    assert inexistente.json()["campo"] == "devolucion_referencia_id"
 
     no_retiro = client.post(
         f"{MOVIMIENTOS_URL}/devoluciones",
-        json={"retiro_referencia_id": ingreso.json()["id"], "cantidad": "1"},
+        json={"devolucion_referencia_id": ingreso.json()["id"], "cantidad": "1"},
         headers=headers,
     )
     assert no_retiro.status_code == 400
-    assert no_retiro.json()["campo"] == "retiro_referencia_id"
+    assert no_retiro.json()["campo"] == "devolucion_referencia_id"
     assert "no es un retiro" in no_retiro.json()["detail"]
 
 
@@ -791,7 +791,7 @@ def test_devolucion_sobre_lote_vencido_avisa_y_no_utilizable(
 
     response = client.post(
         f"{MOVIMIENTOS_URL}/devoluciones",
-        json={"retiro_referencia_id": str(retiro.id), "cantidad": "1"},
+        json={"devolucion_referencia_id": str(retiro.id), "cantidad": "1"},
         headers=headers,
     )
 
@@ -817,7 +817,7 @@ def test_devolucion_reactiva_un_lote_agotado(
 
     response = client.post(
         f"{MOVIMIENTOS_URL}/devoluciones",
-        json={"retiro_referencia_id": str(retiro.id), "cantidad": "2"},
+        json={"devolucion_referencia_id": str(retiro.id), "cantidad": "2"},
         headers=headers,
     )
 
@@ -840,7 +840,7 @@ def test_trazabilidad_listado_con_columnas_de_la_postcondicion(
 
     client.post(
         f"{MOVIMIENTOS_URL}/devoluciones",
-        json={"retiro_referencia_id": str(retiro.id), "cantidad": "1"},
+        json={"devolucion_referencia_id": str(retiro.id), "cantidad": "1"},
         headers=headers,
     )
 
@@ -856,7 +856,7 @@ def test_trazabilidad_listado_con_columnas_de_la_postcondicion(
         fila for fila in cuerpo["items"] if fila["tipo_movimiento"] == "devolucion"
     )
     assert devolucion["devolucion_referencia_id"] == str(retiro.id)
-    assert devolucion["usuario"]  # nombre y apellido del actor
+    assert devolucion["usuario_nombre"]  # nombre y apellido del actor
     assert devolucion["numero_lote"]
     assert devolucion["insumo_nombre"].startswith("Alcohol 96%")
 
@@ -949,3 +949,224 @@ def test_export_csv_con_bom_separador_y_filtrado(
     # A9: el export no persiste ninguna fila nueva — sólo existe el retiro.
     movimientos = list(db.scalars(select(MovimientoInventario)))
     assert len(movimientos) == 1
+
+
+# --------------------------------------------------------------------------
+# Contrato unificado de escritura (el que consume la lane de pantallas)
+# --------------------------------------------------------------------------
+
+
+def test_post_unificado_registra_ingreso_retiro_y_devolucion(
+    client: TestClient, db: Session, usuario_factory
+) -> None:
+    """Un solo POST, cuerpo discriminado por tipo_movimiento, una fila de respuesta."""
+    administrador = usuario_factory(roles=("administrador",))
+    profesor = usuario_factory(roles=("profesor",))
+    admin_headers = _headers(_token(client, administrador.correo_electronico))
+    profe_headers = _headers(_token(client, profesor.correo_electronico))
+    _, ubicacion, insumo = _base(db)
+
+    ingreso = client.post(
+        MOVIMIENTOS_URL,
+        json={
+            "tipo_movimiento": "ingreso",
+            "insumo_id": str(insumo.id),
+            "numero_lote": "L-uni",
+            "fecha_vencimiento": str(HOY + timedelta(days=120)),
+            "cantidad": 10,
+            "ubicacion_id": str(ubicacion.id),
+        },
+        headers=admin_headers,
+    )
+    assert ingreso.status_code == 201, ingreso.text
+    cuerpo = ingreso.json()
+    # La fila trae todo lo que la tabla y el toast necesitan.
+    assert set(cuerpo) >= {
+        "id",
+        "fecha",
+        "tipo_movimiento",
+        "cantidad",
+        "lote_id",
+        "numero_lote",
+        "insumo_id",
+        "insumo_nombre",
+        "unidad_medida",
+        "usuario_id",
+        "usuario_nombre",
+        "ubicacion_id",
+        "ubicacion_nombre",
+        "analisis_id",
+        "analisis_destino",
+        "practica_educativa",
+        "devolucion_referencia_id",
+    }
+    assert cuerpo["tipo_movimiento"] == "ingreso"
+    assert cuerpo["usuario_id"] == str(administrador.id)
+    assert cuerpo["ubicacion_nombre"] == ubicacion.nombre
+
+    # El retiro llega sin insumo_id: se resuelve por el lote.
+    retiro = client.post(
+        MOVIMIENTOS_URL,
+        json={
+            "tipo_movimiento": "retiro",
+            "lote_id": cuerpo["lote_id"],
+            "cantidad": 4,
+            "practica_educativa": True,
+            "ubicacion_id": str(ubicacion.id),
+        },
+        headers=profe_headers,
+    )
+    assert retiro.status_code == 201, retiro.text
+    assert retiro.json()["analisis_destino"] == "Práctica educativa"
+
+    devolucion = client.post(
+        MOVIMIENTOS_URL,
+        json={
+            "tipo_movimiento": "devolucion",
+            "devolucion_referencia_id": retiro.json()["id"],
+            "cantidad": 2,
+            "ubicacion_id": str(ubicacion.id),
+        },
+        headers=profe_headers,
+    )
+    assert devolucion.status_code == 201, devolucion.text
+    assert devolucion.json()["devolucion_referencia_id"] == retiro.json()["id"]
+
+
+def test_post_unificado_niega_ingreso_a_roles_menores(
+    client: TestClient, db: Session, usuario_factory
+) -> None:
+    """UCE-LAB-01 exige administrador aunque el cuerpo unificado sea común."""
+    bioquimico = usuario_factory(roles=("bioquimico",))
+    _, ubicacion, insumo = _base(db)
+
+    response = client.post(
+        MOVIMIENTOS_URL,
+        json={
+            "tipo_movimiento": "ingreso",
+            "insumo_id": str(insumo.id),
+            "numero_lote": "L-x",
+            "fecha_vencimiento": str(HOY + timedelta(days=30)),
+            "cantidad": 1,
+            "ubicacion_id": str(ubicacion.id),
+        },
+        headers=_headers(_token(client, bioquimico.correo_electronico)),
+    )
+
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == "Permisos insuficientes"
+
+
+def test_post_unificado_campos_faltantes_nombran_su_campo(
+    client: TestClient, db: Session, usuario_factory
+) -> None:
+    """Los faltantes por tipo responden 400 + campo, nunca el 422 automático."""
+    administrador = usuario_factory(roles=("administrador",))
+    headers = _headers(_token(client, administrador.correo_electronico))
+
+    tipo_malo = client.post(
+        MOVIMIENTOS_URL,
+        json={"tipo_movimiento": "perdida", "cantidad": 1},
+        headers=headers,
+    )
+    assert tipo_malo.status_code == 400
+    assert tipo_malo.json()["campo"] == "tipo_movimiento"
+
+    sin_lote = client.post(
+        MOVIMIENTOS_URL,
+        json={"tipo_movimiento": "retiro", "cantidad": 1},
+        headers=headers,
+    )
+    assert sin_lote.status_code == 400
+    assert sin_lote.json()["campo"] == "lote_id"
+
+    sin_referencia = client.post(
+        MOVIMIENTOS_URL,
+        json={"tipo_movimiento": "devolucion", "cantidad": 1},
+        headers=headers,
+    )
+    assert sin_referencia.status_code == 400
+    assert sin_referencia.json()["campo"] == "devolucion_referencia_id"
+
+
+def test_listados_traen_las_derivaciones_que_las_pantallas_esperan(
+    client: TestClient, db: Session, usuario_factory
+) -> None:
+    """Listado de insumos y feed de alertas comparten forma con el detalle."""
+    bioquimico = usuario_factory(roles=("bioquimico",))
+    headers = _headers(_token(client, bioquimico.correo_electronico))
+    _, ubicacion, insumo = _base(db, umbral=Decimal("99"), dias=30)
+    _lote(db, insumo, "L-2", HOY + timedelta(days=5), Decimal("3"))
+
+    listado = client.get(f"{settings.api_v1_prefix}/insumos", headers=headers).json()
+    item = listado["items"][0]
+    assert item["categoria_nombre"]  # etiqueta para el selector
+    assert item["ubicacion_nombre"]
+    assert Decimal(item["stock_actual"]) == Decimal("3")
+    assert item["lotes"][0]["numero_lote"] == "L-2"
+    assert item["lotes"][0]["seleccionable"] is True
+    assert item["lote_sugerido"]["numero_lote"] == "L-2"
+
+    alertas = client.get(
+        f"{settings.api_v1_prefix}/insumos/alertas", headers=headers
+    ).json()
+    assert alertas["items"]
+    for alerta in alertas["items"]:
+        assert alerta["unidad_medida"] == "ml"
+        assert alerta["umbral_minimo"] is not None
+        assert alerta["dias_alerta_vencimiento"] == 30
+
+
+def test_reactivacion_por_patch_estado_se_audita(
+    client: TestClient, db: Session, usuario_factory
+) -> None:
+    """Las pantallas reactivan por PATCH estado; la baja sigue siendo /baja."""
+    administrador = usuario_factory(roles=("administrador",))
+    headers = _headers(_token(client, administrador.correo_electronico))
+    _, _, insumo = _base(db)
+
+    baja = client.post(
+        f"{settings.api_v1_prefix}/insumos/{insumo.id}/baja", headers=headers
+    )
+    assert baja.status_code == 200, baja.text
+    assert baja.json()["estado"] == "inactivo"
+
+    reactivacion = client.patch(
+        f"{settings.api_v1_prefix}/insumos/{insumo.id}",
+        json={"estado": "activo"},
+        headers=headers,
+    )
+    assert reactivacion.status_code == 200, reactivacion.text
+    assert reactivacion.json()["estado"] == "activo"
+
+    invalido = client.patch(
+        f"{settings.api_v1_prefix}/insumos/{insumo.id}",
+        json={"estado": "borrado"},
+        headers=headers,
+    )
+    assert invalido.status_code == 400
+    assert invalido.json()["campo"] == "estado"
+
+    acciones = [evento.accion for evento in _auditorias(db, "insumo", insumo.id)]
+    assert acciones == ["modificar", "modificar"]
+
+
+def test_umbrales_responde_el_insumo_completo(
+    client: TestClient, db: Session, usuario_factory
+) -> None:
+    """El diálogo reemplaza la fila del insumo con la respuesta."""
+    administrador = usuario_factory(roles=("administrador",))
+    headers = _headers(_token(client, administrador.correo_electronico))
+    _, _, insumo = _base(db)
+
+    response = client.patch(
+        f"{settings.api_v1_prefix}/insumos/{insumo.id}/umbrales",
+        json={"umbral_minimo": 7, "dias_alerta_vencimiento": 12},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    cuerpo = response.json()
+    assert Decimal(cuerpo["umbral_minimo"]) == Decimal("7")
+    assert cuerpo["dias_alerta_vencimiento"] == 12
+    assert set(cuerpo) >= {"stock_actual", "lotes", "categoria_nombre"}

@@ -201,6 +201,15 @@ def actualizar_categoria(
             cambios.append(("descripcion", categoria.descripcion, descripcion))
             categoria.descripcion = descripcion
 
+    if "estado" in enviados:
+        # Reactivation travels through PATCH; deactivation has its own /baja
+        # path and both audit ``modificar``.
+        estado = str(enviados["estado"])
+        estado_valido(estado)
+        if categoria.estado != estado:
+            cambios.append(("estado", categoria.estado, estado))
+            categoria.estado = estado
+
     if not cambios:
         return CategoriaInsumoRead.model_validate(categoria)
 

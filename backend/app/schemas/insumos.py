@@ -3,7 +3,12 @@
 Level-3 sources: ``categoria_insumo``, ``ubicacion_almacenamiento``, ``insumo``
 and ``lote``. Quantities travel as ``Decimal`` — pydantic serializes them as
 JSON strings (``"2.50"``), which is lossless for the NUMERIC columns and is the
-format the SPA must parse.
+format the SPA parses with ``Number(...)``.
+
+``InsumoRead`` carries the read-time derivations (stock, category and location
+names, lots and the FEFO suggestion) so the inventory list and the detail share
+one shape: the screens render stock and expiry in the list, not only in the
+detail (contract frozen by the screens lane against A8).
 
 No field carries a Pydantic comparison bound: every business rule (positive
 quantity, unique name, positive thresholds) answers ``400`` with ``campo``
@@ -45,10 +50,15 @@ class CategoriaInsumoCreate(BaseModel):
 
 
 class CategoriaInsumoUpdate(BaseModel):
-    """Partial modification: only the fields that travelled change."""
+    """Partial modification: only the fields that travelled change.
+
+    ``estado`` carries reactivation: deactivation has its own ``/baja`` path,
+    and turning a category back on is the same ``modificar`` audited there.
+    """
 
     nombre: str | None = None
     descripcion: str | None = None
+    estado: str | None = None
 
 
 class CategoriaInsumoList(Paginacion):
@@ -79,6 +89,7 @@ class UbicacionCreate(BaseModel):
 class UbicacionUpdate(BaseModel):
     nombre: str | None = None
     descripcion: str | None = None
+    estado: str | None = None
 
 
 class UbicacionList(Paginacion):
@@ -90,8 +101,35 @@ class UbicacionList(Paginacion):
 # --------------------------------------------------------------------------
 
 
+class LoteRead(BaseModel):
+    """One ``lote`` row plus the two read-time flags the screens need.
+
+    ``vencido`` and ``seleccionable`` are computed at read time (owner decision
+    D2b: a lot whose ``fecha_vencimiento`` is past is not selectable for
+    retiro); they are not persisted columns.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    numero_lote: str
+    fecha_ingreso: date
+    fecha_vencimiento: date
+    cantidad_inicial: Decimal
+    cantidad_actual: Decimal
+    estado: str
+    vencido: bool = False
+    seleccionable: bool = False
+
+
 class InsumoRead(BaseModel):
-    """One row of the ``insumo`` catalog."""
+    """One ``insumo`` row with its read-time derivations.
+
+    ``stock_actual`` is SUM(lote.cantidad_actual) — level 3 keeps no stock
+    column. ``categoria_nombre``/``ubicacion_nombre`` save the screen a second
+    fetch for the selector labels. ``lote_sugerido`` is the FEFO suggestion
+    (RF-18): the selectable lot with the earliest expiry, or ``None``.
+    """
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -105,6 +143,11 @@ class InsumoRead(BaseModel):
     dias_alerta_vencimiento: int
     estado: str
     fecha_creacion: datetime
+    categoria_nombre: str = ""
+    ubicacion_nombre: str = ""
+    stock_actual: Decimal = Decimal("0")
+    lotes: list[LoteRead] = []
+    lote_sugerido: LoteRead | None = None
 
 
 class InsumoCreate(BaseModel):
@@ -125,7 +168,12 @@ class InsumoCreate(BaseModel):
 
 
 class InsumoUpdate(BaseModel):
-    """Partial modification; ``estado`` only moves through ``/baja``."""
+    """Partial modification.
+
+    ``estado`` carries reactivation, mirroring the category catalogs: the
+    ``/baja`` path is the deactivation, and turning an insumo back on is the
+    same ``modificar`` the write flows audit.
+    """
 
     nombre: str | None = None
     descripcion: str | None = None
@@ -134,48 +182,20 @@ class InsumoUpdate(BaseModel):
     ubicacion_id: uuid.UUID | None = None
     umbral_minimo: Decimal | None = None
     dias_alerta_vencimiento: int | None = None
+    estado: str | None = None
 
 
 class InsumoList(Paginacion):
     items: list[InsumoRead]
 
 
-class LoteRead(BaseModel):
-    """One ``lote`` row plus the two derived flags the screens need.
-
-    ``vencido`` and ``seleccionable`` are computed at read time (owner decision
-    D2b: a lot whose ``fecha_vencimiento`` is past is not selectable for
-    retiro); they are not persisted columns.
-    """
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    numero_lote: str
-    fecha_ingreso: date
-    fecha_vencimiento: date
-    cantidad_inicial: Decimal
-    cantidad_actual: Decimal
-    estado: str
-    vencido: bool = False
-    seleccionable: bool = False
-
-
 class InsumoDetalle(InsumoRead):
     """Insumo detail (UCE-LAB-05 paso 6).
 
-    ``stock_actual`` is derived as SUM(lote.cantidad_actual) — level 3 keeps no
-    stock column. ``lote_sugerido`` is the FEFO suggestion (RF-18): the lot with
-    the earliest ``fecha_vencimiento`` among selectable lots, or ``None``.
-    Movimientos are not embedded: LAB-U02 links to the filtered trazabilidad
-    view instead.
+    Same shape as the list row: the detail adds nothing the list does not
+    already carry, so the screen renders one type. Movimientos are not
+    embedded — LAB-U02 links to the filtered trazabilidad view instead.
     """
-
-    stock_actual: Decimal
-    categoria_nombre: str
-    ubicacion_nombre: str
-    lotes: list[LoteRead]
-    lote_sugerido: LoteRead | None = None
 
 
 class InsumoUmbralesUpdate(BaseModel):
@@ -183,16 +203,6 @@ class InsumoUmbralesUpdate(BaseModel):
 
     umbral_minimo: Decimal | None = None
     dias_alerta_vencimiento: int | None = None
-
-
-class InsumoUmbralesRead(BaseModel):
-    """The two thresholds after the update."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    umbral_minimo: Decimal
-    dias_alerta_vencimiento: int
 
 
 # --------------------------------------------------------------------------
@@ -206,12 +216,17 @@ class AlertaItem(BaseModel):
     ``tipo`` is ``"stock"`` or ``"vencimiento"`` (paso 3). Stock alerts carry
     no lot; vencimiento alerts carry the lot and its date. ``vencido`` marks
     the lot whose date already passed — the extreme case of the same alert.
+    The insumo's thresholds travel with every item so the screen shows the
+    comparison without a second fetch.
     """
 
     tipo: str
     insumo_id: uuid.UUID
     insumo_nombre: str
+    unidad_medida: str = ""
     stock_actual: Decimal
+    umbral_minimo: Decimal = Decimal("0")
+    dias_alerta_vencimiento: int = 0
     lote_id: uuid.UUID | None = None
     numero_lote: str | None = None
     fecha_vencimiento: date | None = None

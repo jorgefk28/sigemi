@@ -26,7 +26,7 @@ from app.models.inventory import (
     Lote,
     UbicacionAlmacenamiento,
 )
-from app.schemas.insumos import InsumoDetalle, InsumoRead, LoteRead
+from app.schemas.insumos import InsumoRead, LoteRead
 from app.services.usuarios import ReglaDeUsuario, normalizar_texto
 
 #: Module tag every LAB fase-1 audit row carries.
@@ -98,6 +98,21 @@ def stock_actual(db: Session, insumo_id: uuid.UUID) -> Decimal:
     return Decimal(total)
 
 
+def stocks_de_insumos(
+    db: Session, insumo_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, Decimal]:
+    """Bulk stock for a page of insumos: one aggregate query, no N+1."""
+    if not insumo_ids:
+        return {}
+    filas = db.execute(
+        select(Lote.insumo_id, func.sum(Lote.cantidad_actual))
+        .where(Lote.insumo_id.in_(insumo_ids))
+        .group_by(Lote.insumo_id)
+    ).all()
+    stocks = {insumo_id: Decimal(total) for insumo_id, total in filas}
+    return {insumo_id: stocks.get(insumo_id, Decimal("0")) for insumo_id in insumo_ids}
+
+
 def lotes_de_insumo(db: Session, insumo_id: uuid.UUID) -> list[Lote]:
     """The insumo's lots, FEFO-ordered (earliest expiry first)."""
     return list(
@@ -107,6 +122,23 @@ def lotes_de_insumo(db: Session, insumo_id: uuid.UUID) -> list[Lote]:
             .order_by(Lote.fecha_vencimiento, Lote.fecha_ingreso, Lote.numero_lote)
         ).all()
     )
+
+
+def lotes_por_insumo(
+    db: Session, insumo_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, list[Lote]]:
+    """Bulk FEFO-ordered lots for a page of insumos (one query, no N+1)."""
+    agrupados: dict[uuid.UUID, list[Lote]] = {insumo_id: [] for insumo_id in insumo_ids}
+    if not insumo_ids:
+        return agrupados
+    filas = db.scalars(
+        select(Lote)
+        .where(Lote.insumo_id.in_(insumo_ids))
+        .order_by(Lote.fecha_vencimiento, Lote.fecha_ingreso, Lote.numero_lote)
+    ).all()
+    for lote in filas:
+        agrupados[lote.insumo_id].append(lote)
+    return agrupados
 
 
 def serializar_lote(lote: Lote, hoy: date) -> LoteRead:
@@ -138,25 +170,69 @@ def lote_fefo(lotes: list[Lote], hoy: date) -> LoteRead | None:
     return None
 
 
-def detalle_de_insumo(db: Session, insumo: Insumo) -> InsumoDetalle:
-    """Assemble LAB-U02's payload (UCE-LAB-05 paso 6).
+def detalle_de_insumo(db: Session, insumo: Insumo) -> InsumoRead:
+    """Assemble one insumo with its derivations (UCE-LAB-05 paso 6).
 
     Movimientos are not embedded: the screen links to the trazabilidad view
     filtered by ``insumo_id`` instead of duplicating the rows here.
     """
+    return serializar_insumos(db, [insumo])[0]
+
+
+def serializar_insumos(db: Session, insumos: list[Insumo]) -> list[InsumoRead]:
+    """Build the read shape of a page of insumos with three queries total.
+
+    Stock and lots are fetched in bulk, so the inventory list does not pay one
+    round trip per row.
+    """
+    if not insumos:
+        return []
+
+    ids = [insumo.id for insumo in insumos]
+    stocks = stocks_de_insumos(db, ids)
+    lotes = lotes_por_insumo(db, ids)
+    categorias = {
+        categoria.id: categoria.nombre
+        for categoria in db.scalars(
+            select(CategoriaInsumo).where(
+                CategoriaInsumo.id.in_({insumo.categoria_id for insumo in insumos})
+            )
+        ).all()
+    }
+    ubicaciones = {
+        ubicacion.id: ubicacion.nombre
+        for ubicacion in db.scalars(
+            select(UbicacionAlmacenamiento).where(
+                UbicacionAlmacenamiento.id.in_(
+                    {insumo.ubicacion_id for insumo in insumos}
+                )
+            )
+        ).all()
+    }
+
     hoy = date.today()
-    lotes = lotes_de_insumo(db, insumo.id)
-    categoria = db.get(CategoriaInsumo, insumo.categoria_id)
-    ubicacion = db.get(UbicacionAlmacenamiento, insumo.ubicacion_id)
-    base = InsumoRead.model_validate(insumo).model_dump()
-    return InsumoDetalle(
-        **base,
-        stock_actual=stock_actual(db, insumo.id),
-        categoria_nombre=categoria.nombre if categoria else "",
-        ubicacion_nombre=ubicacion.nombre if ubicacion else "",
-        lotes=serializar_lotes(lotes, hoy),
-        lote_sugerido=lote_fefo(lotes, hoy),
-    )
+    resultado: list[InsumoRead] = []
+    for insumo in insumos:
+        propios = lotes.get(insumo.id, [])
+        resultado.append(
+            InsumoRead(
+                **InsumoRead.model_validate(insumo).model_dump(
+                    exclude={
+                        "categoria_nombre",
+                        "ubicacion_nombre",
+                        "stock_actual",
+                        "lotes",
+                        "lote_sugerido",
+                    }
+                ),
+                categoria_nombre=categorias.get(insumo.categoria_id, ""),
+                ubicacion_nombre=ubicaciones.get(insumo.ubicacion_id, ""),
+                stock_actual=stocks.get(insumo.id, Decimal("0")),
+                lotes=serializar_lotes(propios, hoy),
+                lote_sugerido=lote_fefo(propios, hoy),
+            )
+        )
+    return resultado
 
 
 # --------------------------------------------------------------------------
@@ -301,5 +377,14 @@ def cambios_de_insumo(
                 )
             )
             insumo.dias_alerta_vencimiento = dias
+
+    if "estado" in enviados:
+        # Reactivation travels through PATCH; deactivation has its own /baja
+        # path and both audit ``modificar``.
+        estado = str(enviados["estado"])
+        estado_valido(estado)
+        if insumo.estado != estado:
+            cambios.append(("estado", insumo.estado, estado))
+            insumo.estado = estado
 
     return cambios

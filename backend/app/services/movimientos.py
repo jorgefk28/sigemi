@@ -33,6 +33,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
 from app.models.access import Usuario
+from app.models.catalogs import TipoAnalisis
 from app.models.clinical import AnalisisMicologico
 from app.models.enums import (
     AccionAuditoria,
@@ -222,31 +223,33 @@ def registrar_retiro(
     db: Session,
     *,
     actor_id: uuid.UUID,
-    insumo_id: uuid.UUID,
     lote_id: uuid.UUID,
     cantidad: Decimal,
     ubicacion_id: uuid.UUID,
     analisis_id: uuid.UUID | None,
     practica_educativa: bool,
+    insumo_id: uuid.UUID | None = None,
     direccion_ip: str | None = None,
 ) -> tuple[MovimientoInventario, list[str]]:
     """Register a withdrawal against one selected lot (A3).
 
     Returns the movement and the paso-6 alerts to show (never blocking): the
     insumo dropping to or below its threshold, and the lot entering its
-    pre-expiry window.
+    pre-expiry window. ``insumo_id`` is optional — the lot already names its
+    insumo, and the unified write body does not repeat it.
     """
-    insumo = db.get(Insumo, insumo_id)
+    lote = db.get(Lote, lote_id)
+    if lote is None:
+        raise ReglaDeUsuario("El lote no existe", "lote_id")
+
+    if insumo_id is not None and lote.insumo_id != insumo_id:
+        raise ReglaDeUsuario("El lote no pertenece al insumo indicado", "lote_id")
+
+    insumo = db.get(Insumo, lote.insumo_id)
     if insumo is None:
         raise ReglaDeUsuario("El insumo no existe", "insumo_id")
     if insumo.estado != EstadoActivo.ACTIVO.value:
         raise ReglaDeUsuario("El insumo está inactivo", "insumo_id")
-
-    lote = db.get(Lote, lote_id)
-    if lote is None:
-        raise ReglaDeUsuario("El lote no existe", "lote_id")
-    if lote.insumo_id != insumo_id:
-        raise ReglaDeUsuario("El lote no pertenece al insumo indicado", "lote_id")
 
     hoy = date.today()
     if lote.fecha_vencimiento < hoy:
@@ -300,7 +303,7 @@ def registrar_retiro(
     )
 
     alertas: list[str] = []
-    if stock_actual(db, insumo_id) <= insumo.umbral_minimo:
+    if stock_actual(db, insumo.id) <= insumo.umbral_minimo:
         alertas.append("El stock del insumo quedó por debajo del umbral mínimo")
     if lote.fecha_vencimiento <= hoy + timedelta(days=insumo.dias_alerta_vencimiento):
         alertas.append("El lote está próximo a su fecha de vencimiento")
@@ -327,7 +330,7 @@ def registrar_devolucion(
     db: Session,
     *,
     actor_id: uuid.UUID,
-    retiro_referencia_id: uuid.UUID,
+    devolucion_referencia_id: uuid.UUID,
     cantidad: Decimal,
     direccion_ip: str | None = None,
 ) -> tuple[MovimientoInventario, str | None]:
@@ -338,12 +341,13 @@ def registrar_devolucion(
     its expiry still takes the return, and the response carries the level-1
     warning (A1); no utilization-state column is written (D2b).
     """
-    retiro = db.get(MovimientoInventario, retiro_referencia_id)
+    retiro = db.get(MovimientoInventario, devolucion_referencia_id)
     if retiro is None:
-        raise ReglaDeUsuario("El retiro no existe", "retiro_referencia_id")
+        raise ReglaDeUsuario("El retiro no existe", "devolucion_referencia_id")
     if retiro.tipo_movimiento != TipoMovimiento.RETIRO.value:
         raise ReglaDeUsuario(
-            "El movimiento indicado no es un retiro", "retiro_referencia_id"
+            "El movimiento indicado no es un retiro",
+            "devolucion_referencia_id",
         )
 
     if cantidad <= 0:
@@ -404,6 +408,7 @@ def _condiciones_trazabilidad(
     usuario_id: uuid.UUID | None,
     fecha_desde: date | None,
     fecha_hasta: date | None,
+    movimiento_id: uuid.UUID | None = None,
 ) -> list:
     """Shared filters of the chronological table and its CSV export."""
     if fecha_desde is not None and fecha_hasta is not None:
@@ -420,6 +425,8 @@ def _condiciones_trazabilidad(
         )
 
     condiciones: list = []
+    if movimiento_id is not None:
+        condiciones.append(MovimientoInventario.id == movimiento_id)
     if insumo_id is not None:
         condiciones.append(Lote.insumo_id == insumo_id)
     if tipo_movimiento is not None:
@@ -437,6 +444,26 @@ def _condiciones_trazabilidad(
     return condiciones
 
 
+def etiqueta_destino(
+    practica_educativa: bool,
+    tipo_analisis: str | None,
+    fecha_analisis: datetime | None,
+) -> str | None:
+    """Compose the human label of a movement destination.
+
+    Level 3 has no code column on ``analisis_micologico``, so the label is
+    built here from the analysis type and date; the screens render it verbatim
+    (contract frozen by the screens lane).
+    """
+    if practica_educativa:
+        return "Práctica educativa"
+    if tipo_analisis is None:
+        return None
+    if fecha_analisis is None:
+        return tipo_analisis
+    return f"{tipo_analisis} ({fecha_analisis:%d/%m/%Y})"
+
+
 def _consulta_trazabilidad(**filtros):
     """The joined query behind the list, the selector and the export."""
     return (
@@ -447,10 +474,23 @@ def _consulta_trazabilidad(**filtros):
             Lote.numero_lote,
             Insumo.id,
             Insumo.nombre,
+            Insumo.unidad_medida,
+            UbicacionAlmacenamiento.nombre,
+            TipoAnalisis.nombre,
+            AnalisisMicologico.fecha_creacion,
         )
         .join(Usuario, Usuario.id == MovimientoInventario.usuario_id)
         .join(Lote, Lote.id == MovimientoInventario.lote_id)
         .join(Insumo, Insumo.id == Lote.insumo_id)
+        .join(
+            UbicacionAlmacenamiento,
+            UbicacionAlmacenamiento.id == MovimientoInventario.ubicacion_id,
+        )
+        .outerjoin(
+            AnalisisMicologico,
+            AnalisisMicologico.id == MovimientoInventario.analisis_id,
+        )
+        .outerjoin(TipoAnalisis, TipoAnalisis.id == AnalisisMicologico.tipo_analisis_id)
         .where(*_condiciones_trazabilidad(**filtros))
         .order_by(MovimientoInventario.fecha.desc(), MovimientoInventario.id.desc())
     )
@@ -464,6 +504,7 @@ def filas_de_trazabilidad(
     usuario_id: uuid.UUID | None = None,
     fecha_desde: date | None = None,
     fecha_hasta: date | None = None,
+    movimiento_id: uuid.UUID | None = None,
     limit: int | None = None,
     offset: int = 0,
 ) -> list[dict[str, object]]:
@@ -474,6 +515,7 @@ def filas_de_trazabilidad(
         usuario_id=usuario_id,
         fecha_desde=fecha_desde,
         fecha_hasta=fecha_hasta,
+        movimiento_id=movimiento_id,
     )
     if limit is not None:
         consulta = consulta.limit(limit).offset(offset)
@@ -486,6 +528,10 @@ def filas_de_trazabilidad(
         numero_lote,
         insumo_id_fila,
         insumo_nombre,
+        unidad_medida,
+        ubicacion_nombre,
+        tipo_analisis,
+        fecha_analisis,
     ) in db.execute(consulta).all():
         filas.append(
             {
@@ -493,19 +539,32 @@ def filas_de_trazabilidad(
                 "fecha": movimiento.fecha,
                 "tipo_movimiento": movimiento.tipo_movimiento,
                 "usuario_id": movimiento.usuario_id,
-                "usuario": f"{nombre} {apellido}".strip(),
+                "usuario_nombre": f"{nombre} {apellido}".strip(),
                 "cantidad": movimiento.cantidad,
                 "lote_id": movimiento.lote_id,
                 "numero_lote": numero_lote,
                 "insumo_id": insumo_id_fila,
                 "insumo_nombre": insumo_nombre,
+                "unidad_medida": unidad_medida,
                 "ubicacion_id": movimiento.ubicacion_id,
+                "ubicacion_nombre": ubicacion_nombre,
                 "analisis_id": movimiento.analisis_id,
+                "analisis_destino": etiqueta_destino(
+                    movimiento.practica_educativa, tipo_analisis, fecha_analisis
+                ),
                 "practica_educativa": movimiento.practica_educativa,
                 "devolucion_referencia_id": movimiento.devolucion_referencia_id,
             }
         )
     return filas
+
+
+def fila_de_movimiento(db: Session, movimiento: MovimientoInventario) -> dict:
+    """The single-row version of the trazabilidad shape (write responses)."""
+    filas = filas_de_trazabilidad(db, movimiento_id=movimiento.id, limit=1)
+    if not filas:
+        raise RuntimeError("movimiento recién creado no visible en la consulta")
+    return filas[0]
 
 
 def total_de_trazabilidad(db: Session, **filtros) -> int:
@@ -529,7 +588,7 @@ def a_csv(filas: list[dict[str, object]]) -> bytes:
             [
                 fila["fecha"].strftime("%d/%m/%Y %H:%M") if fila["fecha"] else "",
                 fila["tipo_movimiento"],
-                fila["usuario"],
+                fila["usuario_nombre"],
                 fila["cantidad"],
                 fila["numero_lote"],
                 fila["insumo_nombre"],
@@ -581,11 +640,18 @@ def filas_de_retiros(
             Lote.fecha_vencimiento,
             Insumo.id,
             Insumo.nombre,
+            TipoAnalisis.nombre,
+            AnalisisMicologico.fecha_creacion,
             _saldo_expr().label("saldo_devolvible"),
         )
         .join(Usuario, Usuario.id == MovimientoInventario.usuario_id)
         .join(Lote, Lote.id == MovimientoInventario.lote_id)
         .join(Insumo, Insumo.id == Lote.insumo_id)
+        .outerjoin(
+            AnalisisMicologico,
+            AnalisisMicologico.id == MovimientoInventario.analisis_id,
+        )
+        .outerjoin(TipoAnalisis, TipoAnalisis.id == AnalisisMicologico.tipo_analisis_id)
         .where(*condiciones)
         .order_by(MovimientoInventario.fecha.desc(), MovimientoInventario.id.desc())
     )
@@ -602,6 +668,8 @@ def filas_de_retiros(
         fecha_vencimiento,
         insumo_id_fila,
         insumo_nombre,
+        tipo_analisis,
+        fecha_analisis,
         saldo,
     ) in db.execute(consulta).all():
         filas.append(
@@ -610,7 +678,7 @@ def filas_de_retiros(
                 "fecha": movimiento.fecha,
                 "cantidad": movimiento.cantidad,
                 "usuario_id": movimiento.usuario_id,
-                "usuario": f"{nombre} {apellido}".strip(),
+                "usuario_nombre": f"{nombre} {apellido}".strip(),
                 "insumo_id": insumo_id_fila,
                 "insumo_nombre": insumo_nombre,
                 "lote_id": movimiento.lote_id,
@@ -619,6 +687,9 @@ def filas_de_retiros(
                 "lote_vencido": fecha_vencimiento < hoy,
                 "ubicacion_id": movimiento.ubicacion_id,
                 "analisis_id": movimiento.analisis_id,
+                "analisis_destino": etiqueta_destino(
+                    movimiento.practica_educativa, tipo_analisis, fecha_analisis
+                ),
                 "practica_educativa": movimiento.practica_educativa,
                 "saldo_devolvible": saldo,
             }

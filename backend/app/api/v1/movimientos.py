@@ -1,6 +1,12 @@
 """Inventory movement endpoints: ingreso (S1), retiro (S2), devolución (S7)
 and trazabilidad with CSV export (S5).
 
+Two ways in for writing, one behaviour. The screens' client uses the unified
+``POST /movimientos-inventario`` with a body discriminated by
+``tipo_movimiento``; the dedicated sub-paths (``/ingresos``, ``/retiros``,
+``/devoluciones``) expose the same three services with a narrower body. Both
+answer the enriched row the trazabilidad table renders.
+
 Roles follow each UC's precondición: the ingreso is
 ``administrador``-only (UCE-LAB-01); the retiro and the devolución accept
 ``profesor``, ``bioquimico`` and ``administrador`` (UCE-LAB-02/09); the
@@ -23,13 +29,14 @@ from sqlalchemy.orm import Session
 from app.api.deps import client_ip, require_roles
 from app.db.session import get_db
 from app.models.access import Usuario
+from app.models.enums import TipoMovimiento
 from app.schemas.movimientos import (
     DevolucionCreate,
     DevolucionRead,
     IngresoCreate,
+    MovimientoCreate,
     MovimientoFila,
     MovimientoList,
-    MovimientoRead,
     RetiroConSaldo,
     RetiroCreate,
     RetiroRead,
@@ -37,6 +44,7 @@ from app.schemas.movimientos import (
 )
 from app.services.movimientos import (
     a_csv,
+    fila_de_movimiento,
     filas_de_retiros,
     filas_de_trazabilidad,
     registrar_devolucion,
@@ -67,6 +75,27 @@ def _rechazo(regla: ReglaDeUsuario) -> JSONResponse:
     if regla.campo is not None:
         contenido["campo"] = regla.campo
     return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content=contenido)
+
+
+def _sin_permiso() -> JSONResponse:
+    """The 403 the sub-path dependency raises, for the unified write body."""
+    return JSONResponse(
+        status_code=status.HTTP_403_FORBIDDEN,
+        content={"detail": "Permisos insuficientes"},
+    )
+
+
+def _requerido[T](valor: T | None, campo: str) -> T:
+    """Reject a missing field with its name, instead of the automatic 422."""
+    if valor is None:
+        raise ReglaDeUsuario(f"El campo {campo} es obligatorio", campo)
+    return valor
+
+
+def _roles_de(db: Session, actor: Usuario) -> set[str]:
+    from app.services.access import roles_de_usuario
+
+    return set(roles_de_usuario(db, actor.id))
 
 
 # --------------------------------------------------------------------------
@@ -184,19 +213,107 @@ def exportar_movimientos(
 
 
 # --------------------------------------------------------------------------
+# Escritura unificada (contrato de la lane de pantallas)
+# --------------------------------------------------------------------------
+
+
+@router.post("", response_model=MovimientoFila, status_code=status.HTTP_201_CREATED)
+def registrar_movimiento(
+    request: Request,
+    datos: MovimientoCreate,
+    db: Session = Depends(get_db),
+    actor: Usuario = Depends(require_roles(*RETIRO)),
+) -> MovimientoFila | JSONResponse:
+    """Register any movement, discriminated by ``tipo_movimiento``.
+
+    The role dependency accepts the three roles and the ingreso narrows to
+    ``administrador`` inside — UCE-LAB-01's precondición is the rule, and it
+    must answer the same Spanish ``403`` the sub-path answers. Missing fields
+    per type are rejected by the services with their ``campo``, never by the
+    automatic ``422``.
+    """
+    tipo = (datos.tipo_movimiento or "").strip()
+
+    if tipo == TipoMovimiento.INGRESO.value:
+        if "administrador" not in _roles_de(db, actor):
+            return _sin_permiso()
+        if datos.numero_lote is None or datos.fecha_vencimiento is None:
+            return _rechazo(
+                ReglaDeUsuario(
+                    "Debe indicar el número de lote y su fecha de vencimiento",
+                    "numero_lote" if datos.numero_lote is None else "fecha_vencimiento",
+                )
+            )
+        try:
+            movimiento = registrar_ingreso(
+                db,
+                actor_id=actor.id,
+                insumo_id=_requerido(datos.insumo_id, "insumo_id"),
+                numero_lote=datos.numero_lote,
+                fecha_vencimiento=datos.fecha_vencimiento,
+                cantidad=datos.cantidad,
+                ubicacion_id=_requerido(datos.ubicacion_id, "ubicacion_id"),
+                direccion_ip=client_ip(request),
+            )
+        except ReglaDeUsuario as regla:
+            return _rechazo(regla)
+
+    elif tipo == TipoMovimiento.RETIRO.value:
+        try:
+            movimiento, _alertas = registrar_retiro(
+                db,
+                actor_id=actor.id,
+                lote_id=_requerido(datos.lote_id, "lote_id"),
+                cantidad=datos.cantidad,
+                ubicacion_id=_requerido(datos.ubicacion_id, "ubicacion_id"),
+                analisis_id=datos.analisis_id,
+                practica_educativa=datos.practica_educativa,
+                insumo_id=datos.insumo_id,
+                direccion_ip=client_ip(request),
+            )
+        except ReglaDeUsuario as regla:
+            return _rechazo(regla)
+
+    elif tipo == TipoMovimiento.DEVOLUCION.value:
+        try:
+            movimiento, _aviso = registrar_devolucion(
+                db,
+                actor_id=actor.id,
+                devolucion_referencia_id=_requerido(
+                    datos.devolucion_referencia_id, "devolucion_referencia_id"
+                ),
+                cantidad=datos.cantidad,
+                direccion_ip=client_ip(request),
+            )
+        except ReglaDeUsuario as regla:
+            return _rechazo(regla)
+
+    else:
+        return _rechazo(
+            ReglaDeUsuario(
+                "El tipo de movimiento debe ser ingreso, retiro o devolucion",
+                "tipo_movimiento",
+            )
+        )
+
+    db.commit()
+    return MovimientoFila(**fila_de_movimiento(db, movimiento))
+
+
+# --------------------------------------------------------------------------
 # S1 — Ingreso (UCE-LAB-01)
 # --------------------------------------------------------------------------
 
 
 @router.post(
-    "/ingresos", response_model=MovimientoRead, status_code=status.HTTP_201_CREATED
+    "/ingresos", response_model=MovimientoFila, status_code=status.HTTP_201_CREATED
 )
 def ingresar(
     request: Request,
     datos: IngresoCreate,
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*INGRESO)),
-) -> MovimientoRead | JSONResponse:
+) -> MovimientoFila | JSONResponse:
     """Register a lot ingress (UCE-LAB-01 pasos 2-7).
 
     The repeated-lot rule is the owner's D2c: same expiry sums both quantities
@@ -218,7 +335,7 @@ def ingresar(
         return _rechazo(regla)
 
     db.commit()
-    return MovimientoRead.model_validate(movimiento)
+    return MovimientoFila(**fila_de_movimiento(db, movimiento))
 
 
 # --------------------------------------------------------------------------
@@ -256,8 +373,7 @@ def retirar(
         return _rechazo(regla)
 
     db.commit()
-    base = MovimientoRead.model_validate(movimiento).model_dump()
-    return RetiroRead(**base, alertas=alertas)
+    return RetiroRead(**fila_de_movimiento(db, movimiento), alertas=alertas)
 
 
 # --------------------------------------------------------------------------
@@ -284,7 +400,7 @@ def devolver(
         movimiento, aviso = registrar_devolucion(
             db,
             actor_id=actor.id,
-            retiro_referencia_id=datos.retiro_referencia_id,
+            devolucion_referencia_id=datos.devolucion_referencia_id,
             cantidad=datos.cantidad,
             direccion_ip=client_ip(request),
         )
@@ -292,5 +408,4 @@ def devolver(
         return _rechazo(regla)
 
     db.commit()
-    base = MovimientoRead.model_validate(movimiento).model_dump()
-    return DevolucionRead(**base, aviso=aviso)
+    return DevolucionRead(**fila_de_movimiento(db, movimiento), aviso=aviso)

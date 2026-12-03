@@ -32,7 +32,6 @@ from app.schemas.insumos import (
     InsumoDetalle,
     InsumoList,
     InsumoRead,
-    InsumoUmbralesRead,
     InsumoUmbralesUpdate,
     InsumoUpdate,
 )
@@ -48,6 +47,7 @@ from app.services.insumos import (
     nombre_en_uso,
     normalizar_nombre,
     rechazo_nombre_duplicado,
+    serializar_insumos,
     ubicacion_existente,
     validar_dias_alerta,
     validar_umbral_minimo,
@@ -126,7 +126,7 @@ def listar_insumos(
     )
 
     return InsumoList(
-        items=[InsumoRead.model_validate(fila) for fila in filas],
+        items=serializar_insumos(db, filas),
         total=total,
         limit=limite,
         offset=offset,
@@ -303,14 +303,14 @@ def dar_de_baja_insumo(
 # --------------------------------------------------------------------------
 
 
-@router.patch("/{insumo_id}/umbrales", response_model=InsumoUmbralesRead)
+@router.patch("/{insumo_id}/umbrales", response_model=InsumoDetalle)
 def actualizar_umbrales(
     request: Request,
     insumo_id: uuid.UUID,
     datos: InsumoUmbralesUpdate,
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*ESCRITURA)),
-) -> InsumoUmbralesRead | JSONResponse:
+) -> InsumoDetalle | JSONResponse:
     """Overwrite the per-insumo thresholds (UCE-LAB-08 pasos 3-6).
 
     Both values must be greater than zero (paso 4); the insumo must exist
@@ -354,7 +354,7 @@ def actualizar_umbrales(
         return _rechazo(regla)
 
     if not cambios:
-        return InsumoUmbralesRead.model_validate(insumo)
+        return detalle_de_insumo(db, insumo)
 
     db.flush()
     registrar_auditoria(
@@ -369,4 +369,4 @@ def actualizar_umbrales(
     )
     db.commit()
 
-    return InsumoUmbralesRead.model_validate(insumo)
+    return detalle_de_insumo(db, insumo)

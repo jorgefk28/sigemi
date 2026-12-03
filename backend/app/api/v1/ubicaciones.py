@@ -194,6 +194,15 @@ def actualizar_ubicacion(
             cambios.append(("descripcion", ubicacion.descripcion, descripcion))
             ubicacion.descripcion = descripcion
 
+    if "estado" in enviados:
+        # Reactivation travels through PATCH; deactivation has its own /baja
+        # path and both audit ``modificar``.
+        estado = str(enviados["estado"])
+        estado_valido(estado)
+        if ubicacion.estado != estado:
+            cambios.append(("estado", ubicacion.estado, estado))
+            ubicacion.estado = estado
+
     if not cambios:
         return UbicacionRead.model_validate(ubicacion)
 
