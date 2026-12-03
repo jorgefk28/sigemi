@@ -923,7 +923,7 @@ acá).
 | T2 | Migración aditiva + modelos SQLAlchemy de la enmienda, con test de fidelidad contra el nivel 3 | S11 | delegated | ✅ (L3, integrada en `580232f`) |
 | T3 | Diseño paso 3: especificación de las 11 pantallas con la plantilla del plan | S1-S10 | — | ✅ (L9: las 11 especificadas; agenda aprobada por el owner 2026-12-03) |
 | T4a | Backend REC de pacientes y lista de espera: REC-16/17/18/19, S-01 y REC-28/29 | S5, S8 | delegated (carril `feat/rec-t4-pacientes`) | ✅ (L5, integrada en `f2076ea`) |
-| T4b | Backend REC de agenda, turnos y asistencia | S6, S7, S9 | — | ⏳ bloqueada por G10-G12 |
+| T4b | Backend REC de agenda, turnos y asistencia | S6, S7, S9 | delegated (carril `feat/rec-t4b-agenda`) | ✅ (L11: 40 endpoints en 6 módulos, merge del integrador; costura de `router.py` incluida) |
 | T5 | Pantallas REC: P1 (REC-U06) y P3 (REC-U05) primero, después las demás instancias | S1-S10 | — | ✅ REC-U05, U06, U07, U08, U09 y U11 (L6, L7); REC-U01, U02, U03, U04 y U10 (L10) |
 | T6 | Integración con el Agente IA y WhatsApp: requiere decisión de proveedor | S1, S2, S3, S4 | — | ⛔ bloqueada |
 
@@ -1323,3 +1323,153 @@ y restaura el dataset demo entre casos; evita que una sesión arrastre filas de 
 **Pendiente del integrador**: montar las cinco vistas nuevas en `Workspace.tsx`
 (`nav` recibe `AgendaDestino`, ver `screens/components/agendaNav.ts`), retirar el mock
 `AgendaView.tsx` y confirmar los nombres de endpoints contra T4b.
+
+### L11 — T4b: backend de agenda, turnos y asistencia (2026-12-03)
+
+**Carril**: rama `feat/rec-t4b-agenda`, worktree `~/work/sigemi-t4b`, base propia
+`sigemi_t4b` migrada desde cero (`d4e2a91f7b30`). Sin migraciones nuevas: el esquema del
+nivel 3 ya cubre todo lo que el carril usa. `backend/app/api/v1/router.py` **no** se tocó:
+los seis módulos nuevos quedan para que el integrador los cablee.
+
+**Módulos entregados** (`/api/v1`, 39 endpoints, cero `operation id` duplicado en el
+OpenAPI armado con todos los routers montados):
+
+| Módulo | Recursos |
+|---|---|
+| `app/api/v1/agenda_configuracion.py` | `GET`/`PUT /configuracion-agenda` (singleton) |
+| `app/api/v1/agenda_espacios.py` | `/grupos-espacio`, `/espacios-atencion`, `/tipos-bloqueo` (alta, edición, baja lógica donde el nivel 3 tiene `estado`) |
+| `app/api/v1/agenda_bloqueos.py` | `/periodos-inhabilitados`, `/bloqueos-agenda` + `/bloqueos-agenda/{id}/desbloquear` |
+| `app/api/v1/agenda_profesionales.py` | `/profesionales`, `/disponibilidades-profesionales`, `/ausencias-profesionales` |
+| `app/api/v1/agenda_disponibilidad.py` | `GET /agenda/disponibilidad` |
+| `app/api/v1/agenda_turnos.py` | `GET /agenda/calendario`, `GET /agenda/turnos`, `POST /turnos`, `POST /turnos-seriados`, `GET /turnos/{id}`, `POST /turnos/{id}/{cancelar,reprogramar,asistencia}` |
+
+Servicios: `app/services/agenda.py` (validación de configuración, espacios, periodos y
+bloqueos), `app/services/agenda_disponibilidad.py` (**la fórmula única** de A15) y
+`app/services/agenda_turnos.py` (altas, transiciones y filtros del listado). Esquemas:
+`app/schemas/agenda.py`.
+
+**La fórmula de disponibilidad (A15)**, en el orden que fija la spec: franjas de
+`configuracion_agenda` → menos `periodo_inhabilitado` vigentes (con `recurrencia`
+`ninguna`/`semanal`/`anual`) → menos `bloqueo_agenda` vigentes → menos turnos
+`confirmado`/`pendiente` de la franja → recortada por `disponibilidad_profesional` y
+`ausencia_profesional` cuando la llamada trae `profesional_id`. La revalidación del alta y
+de la reprogramación es la **misma** llamada: si la `fecha_hora` pedida no es una franja
+libre de la fórmula, el backend responde el mensaje textual de REC-20 excepción del paso 6.
+
+**Asunciones registradas** (ninguna silenciosa):
+
+| ID | Asunción | Motivo |
+|---|---|---|
+| **A-T4b-1** | «Franja» en `max_turnos_por_franja` es el bloque reservable de la grilla, no la banda mañana/tarde completa | REC-U02 paso 6 pide «fecha y horario disponible»: la capacidad paralela se ejerce por bloque; con la banda entera el tope no limitaría nada |
+| **A-T4b-2** | La serie exige `N >= 2` y rechaza dos tomas en el mismo horario; **no** verifica «el tipo de análisis debe requerir múltiples tomas» | El nivel 3 no tiene columna que declare esa propiedad (ver huecos). Inventarla sería crear esquema |
+| **A-T4b-3** | Las horas de `configuracion_agenda` se interpretan en el mismo reloj con que se guarda `turno.fecha_hora` (UTC) | El repositorio ya deriva «hoy» del día UTC (`tiene_turnos_vigentes`, `lista_espera`) y el nivel 3 no declara zona horaria del laboratorio. Cambiarlo exigiría migrar datos |
+| **A-T4b-4** | Un bloqueo por espacio o por grupo inhabilita la franja completa | `turno` no lleva `espacio_id` al crear (decisión 5 del nivel 2), así que la agenda no puede atribuir la franja a un espacio no bloqueado; se erra a favor del bloqueo declarado |
+| **A-T4b-5** | El alta y la reprogramación rechazan una `fecha_hora` pasada | «Agendar» y «reprogramar» implican un turno futuro; el nivel 1 no lo dice porque no lo considera un caso |
+| **A-T4b-6** | `GET /configuracion-agenda` responde `404` mientras no exista la fila y el primer `PUT` responde `200` | REC-U10 paso 2 necesita cargar la vigente; la URL direcciona siempre el mismo recurso singleton, así que el primer guardado no es un `201` sobre otra ruta |
+| **A-T4b-7** | Los solapamientos de periodos y bloqueos viajan como campo `solapamientos` de la representación, no como error | UCE-REC-30 excepciones de los pasos 6 y 7 dicen que el solapamiento **se informa** y el Administrador decide si mantiene ambos |
+| **A-T4b-8** | `POST /turnos/{id}/cancelar` recibe `confirmar_fuera_de_plazo`; sin él, un turno a menos de 24 h responde `400` | REC-21 excepción del paso 2 pide «confirmación explícita adicional»; el backend no puede adivinarla |
+
+**Huecos de esquema y de requisito reportados, no simulados**
+
+1. **`tipo_bloqueo` y `grupo_espacio` no tienen `estado`** en el nivel 3 (sólo `id`,
+   `nombre`, `descripcion`). REC-U10 les pide baja lógica; sin columna no hay baja lógica,
+   y el borrado físico dejaría huérfanas las filas de `periodo_inhabilitado` /
+   `bloqueo_agenda` que las referencian. Se implementaron alta y edición; **la baja espera
+   una enmienda del nivel 3**.
+2. **REC-24 precondición «el tipo de análisis debe requerir múltiples tomas»** no tiene
+   columna que la declare (`tipo_analisis` no la expone y `tipo_analisis_tipo_muestra` es la
+   combinación admitida, no la periodicidad). Ver A-T4b-2.
+3. **REC-04 / `oferta_reagendacion`**: cancelar, «no asistió» y reprogramar liberan la
+   franja, pero no crean oferta. La reasignación automática es un proceso del sistema sin
+   pantalla y está declarada fuera de alcance de T4b; `oferta_reagendacion` sigue sin
+   escritor.
+4. **REC-20 pasos 9-10 (confirmación y recordatorio por WhatsApp)**: no implementados.
+   `services/notificaciones` entrega el OTP de un análisis; el mensaje de un turno es otra
+   plantilla y depende de la decisión de proveedor que bloquea T6. El turno se reserva y se
+   audita; el envío queda como costura declarada.
+5. **A19 sigue vigente**: `ausencia_profesional.reprogramacion_aplicada` se expone y nunca
+   se escribe; la ausencia recalcula la disponibilidad y nada más.
+
+**Decisiones de contrato que el integrador debe conocer**
+
+- `GET /agenda/calendario` no usa el sobre `{items,total,limit,offset}`: devuelve
+  `{desde, hasta, turnos, bloqueos, periodos}` porque la grilla de REC-U01 dibuja los tres
+  conjuntos. El listado filtrado `GET /agenda/turnos` **sí** usa el sobre estándar.
+- El rango del calendario está acotado a 92 días por request.
+- `POST /turnos` acepta `paciente_id` **o** `dni` (exactamente uno): REC-U02 resuelve el
+  paciente antes de confirmar y el alta también admite el DNI normalizado con `limpiar_dni`.
+- `telefono_contacto` se toma de `paciente.telefono`: REC-20 no lo pide y la columna es
+  obligatoria.
+- La asistencia exige turno `confirmado` **del día** (día UTC, A-T4b-3) y no admite marcar
+  dos veces; «Ausente» guarda `motivo_inasistencia` opcional.
+- La tercera reprogramación (`reprogramaciones >= 2`) responde `403` a un `bioquimico`
+  (A18) y `200` a un `administrador`.
+
+**Evidencia observada** (base `sigemi_t4b`, `alembic current` = `d4e2a91f7b30`)
+
+- Baseline antes del carril: `pytest` → **557 passed**.
+- Carril completo: `pytest` → **617 passed, 1 warning**, exit 0. `ruff check .` →
+  `All checks passed!`; `ruff format --check .` → `107 files already formatted`.
+- Tests nuevos: **60** (`test_rec_agenda.py` 39 + `test_rec_turnos.py` 21), todos por la
+  interfaz pública con las fixtures `client`/`db`. Como `router.py` no se toca, cada archivo
+  arma la app de integración (`api_router` + los routers del carril) y verifica además que
+  el cableado del integrador no rompa nada.
+- Sonda en vivo (uvicorn en `127.0.0.1:8031`, base del carril): **10 de 10 OK** — login,
+  `404` de configuración ausente, `PUT` válido, horario invertido con `campo`, alta de tipo
+  de bloqueo, paciente, 16 franjas de disponibilidad, alta de turno, franja ocupada con el
+  mensaje textual y `401` sin token. Residuo borrado y verificado en **0** para `turno`,
+  `configuracion_agenda`, `tipo_bloqueo`, el paciente y el usuario de la sonda.
+
+**Pendiente del integrador**: cablear los seis módulos en `backend/app/api/v1/router.py` y
+mover la fila T4b de `## Tasks` a ✅ (este carril no edita esa tabla: su superficie de
+edición en docs es sólo este `## Log`).
+
+**Próximo paso**: T5 de las cinco pantallas de agenda (REC-U01, U02, U03, U04, U10) sobre
+estos contratos, empezando por REC-U01 (P7), que es la que fija la grilla.
+
+### L12 — Alineación del contrato con el cliente de las pantallas (2026-12-03)
+
+**Por qué**: la lane de pantallas (`feat/rec-t5-agenda-pantallas`) ya escribió
+`frontend/src/api/agenda.ts` contra el contrato **propuesto** de `## Screens`. Donde el
+contrato propuesto y el nivel 1 no se contradicen, T4b se adapta: entregar una forma
+distinta obligaría al integrador a reconciliar diez endpoints a mano, y la spec dice que
+T4b implementa el contrato y registra acá cualquier cambio.
+
+**Correcciones de contrato aplicadas** (reemplazan lo que L10 describía):
+
+| Antes (L10) | Ahora | Motivo |
+|---|---|---|
+| `GET /agenda/calendario` → `{desde,hasta,turnos,bloqueos,periodos}` | `GET /agenda?desde&hasta&dni&estado` → `{turnos,bloqueos,periodos}` | La grilla filtra por DNI y estado (REC-06 paso 4) y el cliente no envía `desde/hasta` en el cuerpo de la respuesta |
+| `GET /agenda/disponibilidad?fecha` → `{franjas:[...]}` | `GET /agenda/disponibilidad?desde&hasta` → `{items:[{fecha,hora_inicio,hora_fin,cupos,...}]}` | Las tres pantallas piden una ventana, no un día; `cupos = 0` es lo que las vuelve no seleccionables (A16) |
+| `POST /turnos/{id}/asistencia` `{presente, motivo}` | `{asistencia:"presente"\|"ausente", motivo_inasistencia}` | Nombre del campo del cliente; el fondo de REC-15 no cambia |
+| `POST /turnos/{id}/cancelar` con cuerpo obligatorio | cuerpo **opcional** (`confirmar_fuera_de_plazo`) | El cliente cancela sin body; la regla de las 24 h sigue vigente y responde `400` cuando corresponde |
+| `POST /turnos-seriados` `{fechas_hora:[...]}` → `{serie_id,items}` | `{tomas:[{fecha_hora}]}` → `{serie_id,turnos}` | Forma del cliente; sigue siendo una transacción |
+| `/disponibilidades-profesionales`, `/ausencias-profesionales` planos | `/profesionales/{id}/disponibilidades` y `/profesionales/{id}/ausencias` (el `profesional_id` sale del path) | Forma del cliente para la pestaña Profesionales |
+| `ProfesionalRead.usuario_nombre/apellido` | `nombre`/`apellido` | Selector del cliente |
+| `bloqueo` sólo `/desbloquear` | `/desbloquear` **y** `/baja` | REC-27 (calendario) y REC-30 paso 7 (configuración) nombran la misma transición con dos verbos |
+| `TurnoRead` sin nivel de registro | `paciente_nivel_registro` (+ `datos_incompletos`) | REC-15 paso 6 sin segunda request |
+
+**Rutas del cliente que el backend no expone, y por qué** (cruce programático contra el
+OpenAPI con los seis módulos montados: **27 de 30** rutas del cliente resuelven):
+
+1. `GET /agenda/plan-serie` — pide «la periodicidad del estudio», que el nivel 3 no
+   declara en ninguna columna. Devolver fechas sugeridas sería inventar la regla; la
+   pantalla ya deja elegir cada toma (REC-24 paso 5). **Hueco reportado.**
+2. `POST /grupos-espacio/{id}/baja` — `grupo_espacio` no tiene `estado` en el nivel 3.
+3. `POST /tipos-bloqueo/{id}/baja` — `tipo_bloqueo` no tiene `estado` en el nivel 3.
+
+Los tres quedan para una enmienda del nivel 3; el cliente los asume y por eso su pantalla
+mostrará `estado` indefinido en esas dos pestañas hasta que se resuelva.
+
+**Evidencia observada**
+
+- `pytest` → **618 passed, 1 warning**, exit 0 (baseline 557; 61 tests nuevos: 40 en
+  `test_rec_agenda.py`, 21 en `test_rec_turnos.py`). `ruff check .` → `All checks passed!`;
+  `ruff format --check .` → `107 files already formatted`.
+- Cruce de contrato: `frontend/src/api/agenda.ts` (rama de pantallas) contra el OpenAPI
+  montado → 27/30 rutas OK, y las 3 restantes son exactamente los huecos de arriba.
+- Sonda en vivo con el contrato final (uvicorn `127.0.0.1:8032`, base del carril):
+  **11 de 11 OK**, incluida la ventana `/agenda`, `items/cupos` de disponibilidad y el
+  alta de serie con `tomas`/`turnos`. Residuo borrado: **0** filas.
+- `router.py` sigue sin tocarse; los seis módulos y el total de **40 endpoints** quedan
+  para que el integrador los cablee y mueva la fila T4b de `## Tasks`.
