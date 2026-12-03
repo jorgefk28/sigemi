@@ -110,3 +110,53 @@ def decode_access_token(token: str) -> TokenPayload:
 def token_expires_in_seconds() -> int:
     """Return the access token lifetime in seconds."""
     return settings.access_token_expire_minutes * 60
+
+
+# ---------------------------------------------------------------------------
+# Public portal session (UCE-DIAG-05 paso 5; feature 08 S4/A5)
+# ---------------------------------------------------------------------------
+
+
+def create_portal_token(analisis_id: uuid.UUID) -> str:
+    """Build the temporary download session of the public portal.
+
+    Claims:
+        sub  — the analysis the session authorizes (string UUID).
+        typ  — ``"portal"``, so an internal access token is never a portal
+               session and vice versa.
+        iat  — issued-at as a UTC epoch integer (seconds).
+        exp  — ``now + settings.portal_sesion_minutos`` (10 minutes).
+    """
+    now = datetime.now(tz=UTC)
+    expire_seconds = settings.portal_sesion_minutos * 60
+    payload: dict[str, object] = {
+        "sub": str(analisis_id),
+        "typ": "portal",
+        "iat": int(now.timestamp()),
+        "exp": int(now.timestamp()) + expire_seconds,
+    }
+    return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
+
+
+def decode_portal_token(token: str) -> uuid.UUID:
+    """Decode a portal session token and return its analysis id.
+
+    Raises:
+        InvalidTokenError: for any expired, tampered, malformed, non-portal
+            or missing-sub token.
+    """
+    try:
+        raw: dict[str, object] = jwt.decode(
+            token,
+            settings.secret_key,
+            algorithms=[settings.algorithm],
+        )
+    except jwt.PyJWTError as exc:
+        raise InvalidTokenError(str(exc)) from exc
+
+    if raw.get("typ") != "portal" or not raw.get("sub"):
+        raise InvalidTokenError("Not a portal session token.")
+    try:
+        return uuid.UUID(str(raw["sub"]))
+    except (ValueError, TypeError):
+        raise InvalidTokenError("Token subject is not a UUID.") from None

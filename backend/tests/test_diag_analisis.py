@@ -6,6 +6,9 @@ Rules pinned here:
   ``pendiente``, and needs a clinical record of the patient (A-13);
 - the state machine only walks ``pendiente -> en_proceso -> terminado`` and
   ``validado`` is reached only through validation (DIAG-03 paso 5, DIAG-04);
+- validating also emits the results report and its OTP (feature 08, S1):
+  the A-14 deferral is reversed, so the postconditions of ``validar``
+  include the ``entrega`` block of the detail contract;
 - ``invalidado`` needs its motive, the validated analysis is definitive, and the
   sample rejection uses the same state with its observation (DIAG-08, DIAG-14);
 - the addendum creates a version and never touches the original (DIAG-13);
@@ -17,6 +20,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -28,6 +32,8 @@ from app.models.clinical import (
     AnalisisMicologico,
     FichaClinica,
     HallazgoAnalisis,
+    InformeResultados,
+    Otp,
     Paciente,
     VersionAnalisis,
 )
@@ -124,6 +130,13 @@ def _ingresar_muestra(client, headers, paciente, tipo_analisis, tipo_muestra) ->
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+@pytest.fixture
+def modo_dev(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Force the dev outbox so a validar never calls the WhatsApp API."""
+    monkeypatch.setattr(settings, "whatsapp_phone_number_id", "")
+    monkeypatch.setattr(settings, "whatsapp_access_token", "")
 
 
 def test_ingresar_muestra_crea_la_muestra_y_el_primer_analisis(
@@ -241,7 +254,7 @@ def test_un_hallazgo_con_tipo_desconocido_responde_400(
 
 
 def test_validar_exige_terminado_y_registra_al_validador(
-    client: TestClient, db: Session, usuario_factory
+    client: TestClient, db: Session, usuario_factory, modo_dev: None
 ) -> None:
     _, profesional, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
         client, db, usuario_factory
@@ -267,6 +280,25 @@ def test_validar_exige_terminado_y_registra_al_validador(
     assert cuerpo["estado"] == "validado"
     assert cuerpo["profesional_validador_id"] == str(profesional.id)
     assert cuerpo["fecha_validacion"] is not None
+
+    # Feature 08 (S1) reverses A-14: validating also emits the report and
+    # the OTP, and the detail contract carries the ``entrega`` block.
+    entrega = cuerpo["entrega"]
+    assert entrega["informe_generado"] is True
+    assert entrega["fecha_generacion"] is not None
+    assert entrega["descargado"] is False
+    assert entrega["otp_vigente"] is True
+    assert entrega["otp_expiracion"] is not None
+    analisis_uuid = uuid.UUID(analisis_id)
+    assert (
+        db.scalar(
+            select(InformeResultados).where(
+                InformeResultados.analisis_id == analisis_uuid
+            )
+        )
+        is not None
+    )
+    assert db.scalar(select(Otp).where(Otp.analisis_id == analisis_uuid)) is not None
 
     # A validated analysis is definitive: no further updates.
     bloqueado = client.patch(
@@ -333,7 +365,7 @@ def test_invalidar_exige_motivo_y_admite_administrador(
 
 
 def test_un_analisis_validado_no_se_invalida(
-    client: TestClient, db: Session, usuario_factory
+    client: TestClient, db: Session, usuario_factory, modo_dev: None
 ) -> None:
     _, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
         client, db, usuario_factory
@@ -386,7 +418,7 @@ def test_rechazar_muestra_pide_motivo_y_observacion(
 
 
 def test_el_addendum_crea_version_sin_modificar_el_original(
-    client: TestClient, db: Session, usuario_factory
+    client: TestClient, db: Session, usuario_factory, modo_dev: None
 ) -> None:
     _, _, paciente, tipo_analisis, tipo_muestra, headers = _escenario(
         client, db, usuario_factory

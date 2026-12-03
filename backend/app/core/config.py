@@ -6,11 +6,13 @@ All configuration comes from environment variables (manifest section 4:
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BACKEND_DIR.parent
@@ -49,12 +51,24 @@ class Settings(BaseSettings):
     celery_result_backend: str = "redis://localhost:6380/2"
 
     # CORS
-    cors_origins: list[str] = Field(
+    # NoDecode: pydantic-settings would try json.loads on list-typed fields
+    # from env/.env sources before validators run, breaking the documented
+    # comma-separated format of env.example. The validator below receives
+    # the raw string instead.
+    cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
 
     # OTP (RNF-02: TTL maximo de 7 dias corridos)
     otp_ttl_days: int = 7
+
+    # Results delivery (feature 08: PDF + OTP + public portal)
+    # `informes_dir` is relative to the backend directory when not absolute.
+    informes_dir: str = "storage/informes"
+    portal_url: str = "http://localhost:5173/#/portal"
+    portal_sesion_minutos: int = 10
+    portal_max_intentos: int = 5
+    portal_bloqueo_minutos: int = 15
 
     # WhatsApp Cloud API
     whatsapp_api_url: str = "https://graph.facebook.com/v20.0"
@@ -66,6 +80,15 @@ class Settings(BaseSettings):
     @classmethod
     def _split_origins(cls, value: object) -> object:
         if isinstance(value, str):
+            value = value.strip()
+            if value.startswith("["):
+                # Accept JSON arrays too, for inputs that predate NoDecode.
+                try:
+                    parsed = json.loads(value)
+                except json.JSONDecodeError:
+                    parsed = None
+                if isinstance(parsed, list):
+                    return [str(origin).strip() for origin in parsed]
             return [origin.strip() for origin in value.split(",") if origin.strip()]
         return value
 

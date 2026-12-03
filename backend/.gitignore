@@ -1,0 +1,4 @@
+# Runtime output of results delivery (feature 08): generated PDF reports
+# under storage/informes/ and the WhatsApp dev outbox storage/outbox/.
+# Never commit generated artifacts.
+storage/

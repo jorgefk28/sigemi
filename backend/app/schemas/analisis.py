@@ -34,6 +34,20 @@ class HallazgoCreate(BaseModel):
     estado_alcanzado: str | None = None
 
 
+class EntregaRead(BaseModel):
+    """Delivery block of the analysis detail (feature 08 S3, DIAG-U02).
+
+    ``informe_generado`` means an ``informe_resultados`` row exists;
+    ``descargado`` means an OTP was consumed by a real download (A4).
+    """
+
+    informe_generado: bool
+    fecha_generacion: datetime
+    descargado: bool
+    otp_vigente: bool
+    otp_expiracion: datetime | None = None
+
+
 class AnalisisRead(BaseModel):
     """An analysis with everything both screens display."""
 
@@ -58,6 +72,9 @@ class AnalisisRead(BaseModel):
     motivo_invalidacion: str | None
     hallazgos: list[HallazgoRead]
     addendum: dict[str, str] | None
+    #: Only the detail (and the actions that change delivery state) fill
+    #: this block; the listing keeps it ``None`` (feature 08 S3).
+    entrega: EntregaRead | None = None
 
 
 class MuestraCreate(BaseModel):

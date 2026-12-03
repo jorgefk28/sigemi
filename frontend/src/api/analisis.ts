@@ -32,6 +32,19 @@ export interface Hallazgo {
   fecha: string;
 }
 
+/**
+ * Delivery block of the analysis detail (feature 08, S3): the state of the
+ * report PDF and of its access code. Absent/null while the analysis was never
+ * validated, because validation is what generates the report and emits the OTP.
+ */
+export interface EntregaInforme {
+  informe_generado: boolean;
+  fecha_generacion: string | null;
+  descargado: boolean;
+  otp_vigente: boolean;
+  otp_expiracion: string | null;
+}
+
 export interface HallazgoPayload {
   tipo_hallazgo: string;
   dato: string;
@@ -60,6 +73,8 @@ export interface Analisis {
   motivo_invalidacion: string | null;
   hallazgos: Hallazgo[];
   addendum: Record<string, string> | null;
+  /** Present once the analysis was validated; null when it never was. */
+  entrega?: EntregaInforme | null;
 }
 
 export interface Muestra {
@@ -181,4 +196,16 @@ export function agregarAddendum(
     token,
     body: { motivo, contenido },
   });
+}
+
+/**
+ * Re-send the access code manually (UC-DIAG-12, feature 08 S3).
+ *
+ * The backend allows it only for `bioquimico`/`administrador` on a validated
+ * analysis whose report was not downloaded; a refused re-send answers `400`
+ * with `campo:"estado"` or `409` when the report is already downloaded. The
+ * answer is the updated analysis with its renewed `entrega` block.
+ */
+export function reenviarOtp(token: string | null, id: string): Promise<Analisis> {
+  return apiRequest<Analisis>(`/analisis/${id}/reenviar-otp`, { method: 'POST', token });
 }

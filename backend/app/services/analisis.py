@@ -28,8 +28,10 @@ from app.models.clinical import (
     HallazgoAnalisis,
     InformeResultados,
     Muestra,
+    Otp,
     VersionAnalisis,
 )
+from app.services.otp import otp_vigente
 from app.services.usuarios import ReglaDeUsuario
 
 PENDIENTE = "pendiente"
@@ -315,8 +317,8 @@ def serializar_uno(db: Session, analisis: AnalisisMicologico) -> dict[str, objec
     return serializar(db, [analisis])[0]
 
 
-def informe_descargado(db: Session, analisis_id: uuid.UUID) -> bool:
-    """Whether an ``informe_resultados`` row exists for the analysis (DIAG-12)."""
+def informe_generado(db: Session, analisis_id: uuid.UUID) -> bool:
+    """Whether an ``informe_resultados`` row exists for the analysis (A4)."""
     return (
         db.scalar(
             select(InformeResultados.id).where(
@@ -325,3 +327,52 @@ def informe_descargado(db: Session, analisis_id: uuid.UUID) -> bool:
         )
         is not None
     )
+
+
+def informe_descargado(db: Session, analisis_id: uuid.UUID) -> bool:
+    """Whether a download consumed the code of the analysis (A4, A3).
+
+    «Descargado» means an ``otp`` row of the analysis has ``fecha_uso``
+    set: only the real download writes it. The old A-14 meaning («a row
+    exists») lives in :func:`informe_generado`.
+    """
+    return (
+        db.scalar(
+            select(Otp.id).where(
+                Otp.analisis_id == analisis_id, Otp.fecha_uso.is_not(None)
+            )
+        )
+        is not None
+    )
+
+
+def serializar_entrega(db: Session, analisis_id: uuid.UUID) -> dict[str, object] | None:
+    """The delivery block of the detail (feature 08 S3, DIAG-U02).
+
+    ``None`` while there is no report: the screen hides the section.
+    """
+    informe = db.scalar(
+        select(InformeResultados)
+        .where(InformeResultados.analisis_id == analisis_id)
+        .order_by(InformeResultados.fecha_generacion.desc())
+        .limit(1)
+    )
+    if informe is None:
+        return None
+    vigente = otp_vigente(db, analisis_id)
+    return {
+        "informe_generado": True,
+        "fecha_generacion": informe.fecha_generacion,
+        "descargado": informe_descargado(db, analisis_id),
+        "otp_vigente": vigente is not None,
+        "otp_expiracion": vigente.fecha_expiracion if vigente is not None else None,
+    }
+
+
+def serializar_con_entrega(
+    db: Session, analisis: AnalisisMicologico
+) -> dict[str, object]:
+    """One analysis with its delivery block filled (detail/actions shape)."""
+    datos = serializar_uno(db, analisis)
+    datos["entrega"] = serializar_entrega(db, analisis.id)
+    return datos

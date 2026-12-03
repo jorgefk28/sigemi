@@ -13,6 +13,7 @@ from app.api.v1 import (
     indicaciones,
     lista_espera,
     pacientes,
+    portal,
     reportes,
     roles,
     usuarios,
@@ -30,3 +31,4 @@ api_router.include_router(indicaciones.router)
 api_router.include_router(fichas.router)
 api_router.include_router(analisis.router)
 api_router.include_router(reportes.router)
+api_router.include_router(portal.router)
