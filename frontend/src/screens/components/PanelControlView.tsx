@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { STATUS_MAP, type Analisis, type Estado } from "./SharedLayout";
 import { PageShell, Panel, Kpi, Btn, Banner, Pill, TONES } from "./ui";
+import { cargarAlertas, u, type Alerta } from "../../data/insumos";
 
 const PROXIMOS = [
   { hora: "10:00", paciente: "García, María", estudio: "Micosis ungueal", estado: "Confirmado" },
@@ -10,11 +11,64 @@ const PROXIMOS = [
   { hora: "12:00", paciente: "Acosta, Martín", estudio: "Micosis superficial", estado: "Pendiente" },
 ];
 
-const ALERTAS = [
-  { insumo: "KOH 20% — Hidróxido de potasio", lote: "L-24-118", motivo: "Sin stock", detalle: "0 unid.", tone: "red" as const },
-  { insumo: "Agar Sabouraud dextrosa", lote: "L-25-031", motivo: "Pre-vencimiento", detalle: "vence en 15 días", tone: "amber" as const },
-  { insumo: "Cloranfenicol 50 mg", lote: "L-25-007", motivo: "Bajo mínimo", detalle: "1 / mín. 4", tone: "amber" as const },
-];
+/**
+ * Tarjeta «Alertas de stock» del Panel de Control (REP-U02, costura de la
+ * feature 10: alimenta RF-09 con `GET /insumos/alertas`, el mismo puente que
+ * LAB-U12). Sin backend disponible el puente deriva las alertas del dataset
+ * demo, así la tarjeta nunca queda vacía por construcción; el vacío real
+ * muestra «Sin datos disponibles» (UCE-REP-02 excepción paso 2).
+ */
+function AlertasStockCard({ updatedAt, onNavigate }: { updatedAt: string; onNavigate: (page: string) => void }) {
+  const [alertas, setAlertas] = useState<Alerta[] | null>(null);
+  useEffect(() => {
+    let vigente = true;
+    cargarAlertas(5)
+      .then((lista) => { if (vigente) setAlertas(lista); })
+      .catch(() => { if (vigente) setAlertas([]); });
+    return () => { vigente = false; };
+  }, [updatedAt]);
+  return (
+    <Panel
+      title="Alertas de stock"
+      meta="RF-09 · umbrales por insumo"
+      flush
+      footer={(
+        <button onClick={() => onNavigate("Insumos y Stock")} className="cursor-pointer border-none bg-transparent p-0 text-[12px] font-semibold text-accent hover:underline">
+          Ir a Insumos →
+        </button>
+      )}
+    >
+      {alertas === null ? (
+        <div className="animate-pulse px-4 py-3" aria-busy="true" aria-label="Cargando alertas">
+          <div className="mb-2 h-4 w-2/3 rounded bg-[#e5e7eb]" />
+          <div className="mb-2 h-4 w-1/2 rounded bg-[#f3f4f6]" />
+          <div className="h-4 w-3/5 rounded bg-[#f3f4f6]" />
+        </div>
+      ) : alertas.length === 0 ? (
+        <div className="px-4 py-6 text-center">
+          <div className="text-[13px] font-semibold text-pendiente-text">Sin datos disponibles</div>
+          <div className="mt-1 text-[12px] text-text-secondary">No hay alertas de stock o vencimiento.</div>
+        </div>
+      ) : (
+        <ul className="m-0 list-none p-0">
+          {alertas.map((a) => (
+            <li key={`${a.tipo}-${a.insumoId}-${a.lote ?? a.umbral}`} className="flex items-center gap-3 border-b border-border-light px-4 py-2.5 last:border-b-0">
+              <span className="text-[13px]" style={{ color: TONES[a.tone].dot }}>⚠</span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12.5px] font-semibold">{a.insumo}</div>
+                <div className="font-mono text-[11px] text-text-muted">{a.lote ?? u(a.stock, a.unidad)}</div>
+              </div>
+              <div className="text-right">
+                <Pill tone={a.tone}>{a.motivo}</Pill>
+                <div className="mt-0.5 text-[11px] text-text-secondary">{a.detalle}</div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
+  );
+}
 
 export default function PanelControlView({
   analisis,
@@ -108,23 +162,7 @@ export default function PanelControlView({
             </ul>
           </Panel>
 
-          <Panel title="Alertas de stock" meta="Mín. 1 · pre-venc. 30 días" flush footer={link("Ir a Insumos", "Insumos y Stock")}>
-            <ul className="m-0 list-none p-0">
-              {ALERTAS.map((a) => (
-                <li key={a.lote} className="flex items-center gap-3 border-b border-border-light px-4 py-2.5 last:border-b-0">
-                  <span className="text-[13px]" style={{ color: TONES[a.tone].dot }}>⚠</span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[12.5px] font-semibold">{a.insumo}</div>
-                    <div className="font-mono text-[11px] text-text-muted">{a.lote}</div>
-                  </div>
-                  <div className="text-right">
-                    <Pill tone={a.tone}>{a.motivo}</Pill>
-                    <div className="mt-0.5 text-[11px] text-text-secondary">{a.detalle}</div>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </Panel>
+          <AlertasStockCard updatedAt={updatedAt} onNavigate={onNavigate} />
 
           <Panel title="Indicadores de agenda" meta="REC-08 · REC-14" className="lg:col-span-2">
             <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
