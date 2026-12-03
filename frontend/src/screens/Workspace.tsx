@@ -8,7 +8,12 @@
 
 import { useEffect, useState } from "react";
 import { Sidebar, StatusPill, MuestraBadge, selectStyle, STATUS_MAP, type Analisis, type Estado } from "./components/SharedLayout";
-import { AgendaView } from "./components/AgendaView";
+import { AgendaGestionView } from "./components/AgendaGestionView";
+import { AgendaTurnoNuevoView } from "./components/AgendaTurnoNuevoView";
+import { AgendaSerieNuevaView } from "./components/AgendaSerieNuevaView";
+import { AgendaReprogramarView } from "./components/AgendaReprogramarView";
+import { AgendaConfiguracionView } from "./components/AgendaConfiguracionView";
+import type { AgendaDestino, AgendaNav } from "./components/agendaNav";
 import { FichaClinicaView } from "./components/FichaClinicaView";
 import { DetalleAnalisisView } from "./components/DetalleAnalisisView";
 import { ResultadosView } from "./components/ResultadosView";
@@ -57,6 +62,24 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
     setConsultaDni(dni);
     setConsultaKey((k) => k + 1);
     setActivePage("Ficha Clínica");
+  };
+
+  // Seam of the five agenda screens (REC-U01..U04, U10): the integrator owns
+  // the shell routing; every screen reports hops through AgendaNav.
+  const [agendaPantalla, setAgendaPantalla] = useState<AgendaDestino>({ pantalla: "gestion" });
+  const [agendaKey, setAgendaKey] = useState(0);
+  const navAgenda: AgendaNav = (destino) => {
+    if (destino.pantalla === "pagina") {
+      navigate(destino.page);
+      return;
+    }
+    if (destino.pantalla === "paciente-alta" || destino.pantalla === "paciente-completar") {
+      // REC-U05 via REC-U02 exc. paso 4 (alta) and REC-15 paso 6 (completar).
+      nuevaConsulta(destino.dni);
+      return;
+    }
+    setAgendaPantalla(destino);
+    setAgendaKey((k) => k + 1);
   };
   const nextId = `MIC-2026-${String(Math.max(0, ...analisisList.map((a) => Number(a.id.slice(-4)) || 0)) + 1).padStart(4, "0")}`;
   const [activePage, setActivePage] = useState("Análisis");
@@ -124,12 +147,18 @@ export function Workspace({ onLogout }: { onLogout: () => void }) {
   const currentAnalisis = analisisList.find((a) => a.id === selectedAnalisisId) || analisisList[0];
 
   if (activePage === "Agenda y Turnos") {
-    return (
-      <AgendaView
-        onNavigate={setActivePage}
-        onNuevoTurnoConsulta={() => nuevaConsulta(null)}
-      />
-    );
+    switch (agendaPantalla.pantalla) {
+      case "turno-nuevo":
+        return <AgendaTurnoNuevoView key={agendaKey} nav={navAgenda} />;
+      case "serie-nueva":
+        return <AgendaSerieNuevaView key={agendaKey} nav={navAgenda} />;
+      case "reprogramar":
+        return <AgendaReprogramarView key={agendaKey} turnoId={agendaPantalla.turnoId} nav={navAgenda} />;
+      case "configuracion":
+        return <AgendaConfiguracionView key={agendaKey} nav={navAgenda} />;
+      default:
+        return <AgendaGestionView key={agendaKey} nav={navAgenda} />;
+    }
   }
 
   if (activePage === "Ficha Clínica") {
