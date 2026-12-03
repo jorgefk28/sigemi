@@ -38,6 +38,7 @@ from app.models.clinical import (
     AnalisisMicologico,
     HallazgoAnalisis,
     Muestra,
+    Otp,
     VersionAnalisis,
 )
 from app.models.enums import AccionAuditoria
@@ -342,6 +343,7 @@ def actualizar_estado(
 def _notificar_con_reintento(
     db: Session,
     analisis: AnalisisMicologico,
+    fila_otp: Otp,
     codigo: str,
     fecha_expiracion: datetime,
 ) -> None:
@@ -350,6 +352,8 @@ def _notificar_con_reintento(
     UCE-DIAG-04 excepción paso 9: a failed delivery never fails the
     action that emitted the code — the PDF and the OTP are already
     persisted, the failure is recorded and the Celery retry takes over.
+    The retry carries the OTP row, never the plaintext code: the task
+    re-checks the row is still the vigente token before delivering.
     """
     try:
         enviar_whatsapp(db, analisis, codigo, fecha_expiracion)
@@ -361,7 +365,7 @@ def _notificar_con_reintento(
         )
         from app.tasks.notificaciones import enviar_notificacion
 
-        enviar_notificacion.delay(str(analisis.id), codigo)
+        enviar_notificacion.delay(str(analisis.id), str(fila_otp.id))
 
 
 @router.post("/analisis/{analisis_id}/validar", response_model=AnalisisRead)
@@ -438,7 +442,7 @@ def validar_analisis(
     )
     db.commit()
 
-    _notificar_con_reintento(db, analisis, codigo, fecha_expiracion)
+    _notificar_con_reintento(db, analisis, fila_otp, codigo, fecha_expiracion)
 
     return AnalisisRead.model_validate(serializar_con_entrega(db, analisis))
 
@@ -489,7 +493,7 @@ def reenviar_otp(
     )
     db.commit()
 
-    _notificar_con_reintento(db, analisis, codigo, fecha_expiracion)
+    _notificar_con_reintento(db, analisis, fila_otp, codigo, fecha_expiracion)
 
     return AnalisisRead.model_validate(serializar_con_entrega(db, analisis))
 

@@ -924,7 +924,7 @@ acá).
 | T3 | Diseño paso 3: especificación de las 11 pantallas con la plantilla del plan | S1-S10 | — | ✅ (L9: las 11 especificadas; agenda aprobada por el owner 2026-12-03) |
 | T4a | Backend REC de pacientes y lista de espera: REC-16/17/18/19, S-01 y REC-28/29 | S5, S8 | delegated (carril `feat/rec-t4-pacientes`) | ✅ (L5, integrada en `f2076ea`) |
 | T4b | Backend REC de agenda, turnos y asistencia | S6, S7, S9 | — | ⏳ bloqueada por G10-G12 |
-| T5 | Pantallas REC: P1 (REC-U06) y P3 (REC-U05) primero, después las demás instancias | S1-S10 | — | ✅ REC-U05, U06, U07, U08, U09 y U11 (L6, L7) |
+| T5 | Pantallas REC: P1 (REC-U06) y P3 (REC-U05) primero, después las demás instancias | S1-S10 | — | ✅ REC-U05, U06, U07, U08, U09 y U11 (L6, L7); REC-U01, U02, U03, U04 y U10 (L10) |
 | T6 | Integración con el Agente IA y WhatsApp: requiere decisión de proveedor | S1, S2, S3, S4 | — | ⛔ bloqueada |
 
 **Risk**: ítem 1 (cambio de esquema persistido) e ítem 3 (contrato que consumen los otros
@@ -1262,3 +1262,64 @@ especificadas; **T3 completa**. Corrección del integrador sobre el draft: **G7*
 nullable. El fondo del hueco sigue vigente (ningún UCE asigna profesional al turno) y
 confluye en la decisión de perfil profesional que el owner tiene pendiente. Quedan abiertos:
 **G12-residuo** (ausencia no dispara reagendación) y **G8** (alta manual en lista de espera).
+
+### L10 — T5: pantallas de agenda (REC-U01..U04, U10) (2026-12-03)
+
+**Carril**: rama `feat/rec-t5-agenda-pantallas`, worktree `~/work/sigemi-agfe`.
+**Fuente leída**: `## Screens` «Paso 3 (cerrado)» (L507-913) y decisiones A13-A22 de
+`odd/DECISIONES-AUTONOMAS.md`; columnas de `backend/app/models/agenda.py` (nivel 3).
+
+**Qué se entregó** (`frontend/src`, sin tocar `App.tsx` ni `Workspace.tsx`):
+
+| Pantalla | Patrón | Archivo | Ruta propuesta |
+|---|---|---|---|
+| REC-U01 · Gestión de Agenda | P7 | `screens/components/AgendaGestionView.tsx` + `AgendaGrilla.tsx` | `/agenda` |
+| REC-U02 · Agendar turno manual | P3 + grilla selección | `screens/components/AgendaTurnoNuevoView.tsx` | `/agenda/turnos/nuevo` |
+| REC-U03 · Agendar serie de turnos | P3 + grupo repetible | `screens/components/AgendaSerieNuevaView.tsx` | `/agenda/turnos-seriados/nuevo` |
+| REC-U04 · Reprogramar turno | P3 + grilla selección | `screens/components/AgendaReprogramarView.tsx` | `/agenda/turnos/:id/reprogramar` |
+| REC-U10 · Configuración de Agenda | P3 núcleo + pestañas | `screens/components/AgendaConfiguracionView.tsx` | `/agenda/configuracion` |
+
+**Contrato propuesto de API** (T4b en paralelo): `api/agenda.ts` declara los endpoints que
+las specs nombran (`GET /agenda`, `GET /agenda/disponibilidad`, `POST /turnos`,
+`POST /turnos-seriados`, `POST /turnos/{id}/asistencia|cancelar|reprogramar`,
+`POST/DELETE lógico` de `configuracion-agenda`, `espacios-atencion`, `grupos-espacio`,
+`tipos-bloqueo`, `periodos-inhabilitados`, `bloqueos-agenda`, `profesionales`,
+`disponibilidad_profesional` y `ausencia_profesional`). Si T4b cambia un nombre, la
+corrección se registra acá; la UI no reimplementa la fórmula de disponibilidad (A15).
+
+**Puente A-17**: `data/agendaDemo.ts` conserva el dataset del prototipo y `data/agenda.ts`
+antepone las filas reales, deduplicadas por clave natural, igual que pacientes/auditoría.
+Una fila demo muta localmente y deja auditoría de demo; un turno demo no se `POST`ea primero
+(la creación real dispara WhatsApp y recordatorio, REC-20 pasos 9-10). Un `GET` fallido deja
+el demo visible; un `POST/PATCH` fallido muestra el error de transporte. La disponibilidad,
+en cambio, no tiene fallback local: sin endpoint responde el estado de error (A15).
+
+**Decisiones aplicadas**: A13 (dueño de escritura por entidad), A14 (REC-U10 P3 + pestañas),
+A16 (una sola grilla en modo selección para U02/U03/U04), A17 (bloqueo de día/franja
+deshabilitado hasta cancelar/reprogramar los turnos activos), A18 (tercera reprogramación
+sólo con Administrador; bioquímico ve la advertencia y la acción final deshabilitada),
+A19 (la ausencia recalcula, sin oferta de reagendación), A20 (alta manual sin indicación),
+A21 (cancelación/reprogramación sin motivo) y A22 (bloqueo por espacio/grupo advierte los
+turnos activos pero se puede mantener).
+
+**Divergencia reportada**: REC-08 y REC-27 no nombran el tipo de bloqueo, pero
+`bloqueo_agenda.tipo_bloqueo_id` es NOT NULL en el nivel 3. El diálogo de bloqueo de
+REC-U01 y el de REC-U10 piden tipo de bloqueo y, si el catálogo está vacío, no ofrecen la
+acción: es la única forma de persistir la fila sin inventar una columna ni un valor. Se
+registra como supuesto de implementación, no se editó `## Screens`.
+
+**Evidencia observada** desde `frontend/`:
+- `npx tsc --noEmit` → exit 0.
+- `npm run lint` → exit 0.
+- `npm test` → **82 passed** (11 archivos), exit 0.
+- `npm run build` → `✓ built in 1.72s`.
+
+Casos nuevos de esta entrega: 42 (REC-U01 13 —incluye el puente A-17—, REC-U02 9,
+REC-U03 5, REC-U04 7, REC-U10 8). El resto de la suite (40 casos previos) sigue verde.
+
+**Seam de prueba**: `reiniciarAgenda()` en `data/agenda.ts` limpia la caché de filas reales
+y restaura el dataset demo entre casos; evita que una sesión arrastre filas de otra.
+
+**Pendiente del integrador**: montar las cinco vistas nuevas en `Workspace.tsx`
+(`nav` recibe `AgendaDestino`, ver `screens/components/agendaNav.ts`), retirar el mock
+`AgendaView.tsx` y confirmar los nombres de endpoints contra T4b.

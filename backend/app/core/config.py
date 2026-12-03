@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     # Results delivery (feature 08: PDF + OTP + public portal)
     # `informes_dir` is relative to the backend directory when not absolute.
     informes_dir: str = "storage/informes"
+
+    # Inventory reports (feature 10 S9; G5 decided by the integrator, 2026-12-03):
+    # same relative-to-backend convention as informes_dir.
+    reportes_dir: str = "storage/reportes"
     portal_url: str = "http://localhost:5173/#/portal"
     portal_sesion_minutos: int = 10
     portal_max_intentos: int = 5

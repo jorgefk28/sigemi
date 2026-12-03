@@ -420,10 +420,19 @@ rediseño.
 | T2 | Backend de movimientos: ingreso de lote, retiro FEFO, devolución referenciada y trazabilidad con export CSV | S1, S2, S5, S7 | idem | ✅ (lane backend) |
 | T3 | Backend de alertas y umbrales: `PATCH /insumos/{id}/umbrales` + `GET /insumos/alertas` | S6, S10 | idem | ✅ (lane backend) |
 | T4 | Backend del reporte de inventario: tipo `inventario` en `/reportes` (sale de `TIPOS_PENDIENTES`), persistencia `reporte_inventario` + auditoría, export CSV/PDF | S9 | `app/api/v1/reportes.py` (extensión) | 🟡 servicio listo (`services/insumos_reporte.py`); costura en `reportes.py` pendiente del integrador |
-| T5 | Pantallas P1/P2: LAB-U01, LAB-U02, LAB-U09, LAB-U12 | S3, S5, S10 | `frontend/src/features/inventario/` | ⏳ |
-| T6 | Pantallas P3: LAB-U04, LAB-U05, LAB-U06, LAB-U07, LAB-U08 | S1, S2, S4, S6, S7 | idem | ⏳ |
-| T7 | Pantallas P6: LAB-U10, LAB-U11 | S8 | idem | ⏳ |
-| T8 | Costura con REP: habilitar tipo «Inventario» en REP-U01 y cablear la tarjeta «Alertas de stock» de REP-U02 al endpoint real | S9, S10 | `features/reportes/`, `features/dashboard/` (superficie de la feature 06) | ⏳ (coordinar con el integrador) |
+| T5 | Pantallas P1/P2: LAB-U01, LAB-U02, LAB-U09, LAB-U12 | S3, S5, S10 | `frontend/src/features/inventario/` | ✅ |
+| T6 | Pantallas P3: LAB-U04, LAB-U05, LAB-U06, LAB-U07, LAB-U08 | S1, S2, S4, S6, S7 | idem | ✅ |
+| T7 | Pantallas P6: LAB-U10, LAB-U11 | S8 | idem | ✅ |
+| T8 | Costura con REP: habilitar tipo «Inventario» en REP-U01 y cablear la tarjeta «Alertas de stock» de REP-U02 al endpoint real | S9, S10 | `features/reportes/`, `features/dashboard/` (superficie de la feature 06) | ◐ tarjeta REP-U02 cableada; tipo `inventario` de REP-U01 depende de T4 (backend) y del integrador |
+
+**Entrega de pantallas (2026-12-03, rama `feat/lab-fase1-pantallas`)**: las 12 pantallas viven en
+`frontend/src/screens/sigemi/` — no en `frontend/src/features/inventario/` — porque así las
+consumen `Workspace.tsx` y `ResiduosView.tsx` sin tocar la costura del integrador (precedente:
+`UsuariosView`, `AuditoriaView`, `ReportesView`). Módulos exportados: `InsumosView` (default, con
+el router del módulo y LAB-U01/U02), `TrazabilidadMovimientos` (LAB-U09),
+`AlertasInventario` (LAB-U12), `Ingreso`, `Retiro`, `Devolucion`, `Umbrales`, `InsumoForm`
+(LAB-U04/U05/U06/U07/U08), `CatalogoInsumos` y `CatalogosSimples` (LAB-U03/U10/U11).
+`InsumosView` conserva el export `ANALISIS_SEL` del que depende `ResiduosView` (fase 2).
 
 **Risk**: T1-T3 → ítem 3 (contrato nuevo que consumen las pantallas LAB; sin cambio de esquema
 ni datos). T4 y T8 → ítem 3 fuerte: extienden un contrato que la feature 06 ya publicó
@@ -495,9 +504,49 @@ Con esto las lanes de construcción (backend fase 1 y pantallas) quedan autoriza
 G5 (setting de ruta de reportes) es decisión del integrador y se fija en la tarea que
 implemente S9.
 
+### L4 — Pantallas fase 1 entregadas (2026-12-03, rama `feat/lab-fase1-pantallas`)
+
+Las 12 pantallas de `## Screens` (D2a) implementadas sobre el puente A-17 y el contrato A8,
+sin tocar `App.tsx`, `Workspace.tsx`, `ResiduosView.tsx`, backend ni `config.py`. Cliente en
+`frontend/src/api/insumos.ts`; puente en `frontend/src/data/insumos.ts` (filas reales por
+encima del dataset demo, deduplicadas por nombre; escrituras API-first con fallback demo).
+La tarjeta «Alertas de stock» de REP-U02 consume `GET /insumos/alertas` y dejó de ser
+hard-codeada; REP-U01 tipo `inventario` queda pendiente de T4 (backend) y del integrador.
+
+**Cierre (todos verdes, desde `frontend/`)**:
+`npx tsc --noEmit`: sin salida · `npm run lint`: 0 errores, 0 warnings ·
+`npm test`: 11 archivos, 83 tests · `npm run build`: dist generado (2.31 s).
+
+**Supuestos y desviaciones a ratificar (no edité `## Specs`)**:
+
+- **A8 refinado** — el movimiento no puede llevar `analisis_codigo`: `analisis_micologico`
+  (nivel 3 L153-184) no tiene columna `codigo`; el listado compone `analisis_destino` con el
+  paciente y el tipo. Los «MIC-2026-####» son artefacto del dataset demo.
+- **«Tipo» del filtro (UCE-LAB-05 paso 3)** se implementa como `categoria_id`, única
+  clasificación del nivel 3; no hay columna `tipo` en `insumo`.
+- **Vencimiento dentro de la ventana incluye lotes ya vencidos** (S10.1: días negativos están
+  «dentro de `dias_alerta_vencimiento`»): alertan como «Vencido» en LAB-U12 y en el filtro
+  `solo_alertas`; no son seleccionables para retiro (D2b).
+- **Materialización mínima del demo**: ingreso, insumo, categoría, ubicación y umbrales crean
+  su fila real si la fila era demo (patrón `asegurarId` de pacientes); retiro y devolución sobre
+  lotes demo quedan locales porque el servidor no tiene ese lote y fabricar ingresos inflaría el
+  stock. Al primer ingreso real el insumo se materializa y el flujo pasa a real.
+- **Payloads enviados al contrato A8**: ingreso
+  `{tipo_movimiento:'ingreso', insumo_id, numero_lote, fecha_vencimiento, cantidad, ubicacion_id}`;
+  retiro `{tipo_movimiento:'retiro', lote_id, cantidad, analisis_id|practica_educativa,
+  ubicacion_id}`; devolución `{tipo_movimiento:'devolucion', devolucion_referencia_id, cantidad,
+  ubicacion_id}`; umbrales `PATCH /insumos/{id}/umbrales {umbral_minimo,
+  dias_alerta_vencimiento}`; reactivación `PATCH /insumos/{id} {estado:'activo'}`.
+- **Unidad de medida bloqueada** cuando el insumo ya tiene lotes o movimientos (coherencia del
+  paso 5 de UCE-LAB-06); el nombre único se valida en el servicio y además en la UI.
+- **Export de trazabilidad** por `GET /movimientos-inventario/exportar` (CSV con BOM y `;`), sin
+  persistir `reporte_inventario` (A9).
+
 ---
 
-### L4 — Backend T1: catálogos LAB y CRUD de insumos (lane backend, 2026-12-03)
+---
+
+### L5 — Backend T1: catálogos LAB y CRUD de insumos (lane backend, 2026-12-03)
 
 Rama `feat/lab-fase1-backend`, base propia `sigemi_labbe` (alembic head, sin migraciones
 nuevas — el esquema nivel 3 ya estaba completo). Entregado S8, S3 y S4: routers nuevos
@@ -530,7 +579,7 @@ verde desde `backend/`.
 
 ---
 
-### L5 — Backend T3: umbrales y alertas RF-09 (lane backend, 2026-12-03)
+### L6 — Backend T3: umbrales y alertas RF-09 (lane backend, 2026-12-03)
 
 Entregado S6 y S10: `PATCH /api/v1/insumos/{id}/umbrales` (valida > 0 con `campo`,
 404 para insumo inexistente, audita `modificar`) y `GET /api/v1/insumos/alertas`
@@ -553,7 +602,7 @@ verde.
 
 ---
 
-### L6 — Backend T2: movimientos con FEFO, A2/D2b/A3/A4/A1 (lane backend, 2026-12-03)
+### L7 — Backend T2: movimientos con FEFO, A2/D2b/A3/A4/A1 (lane backend, 2026-12-03)
 
 Entregado S1, S2, S5 y S7 sobre `app/api/v1/movimientos.py` +
 `app/services/movimientos.py`:
@@ -597,7 +646,7 @@ Verificación: `pytest tests/test_lab_movimientos.py` → 25 passed; suite compl
 
 ---
 
-### L7 — Backend T4: servicio del reporte de inventario (lane backend, 2026-12-03)
+### L8 — Backend T4: servicio del reporte de inventario (lane backend, 2026-12-03)
 
 `app/services/insumos_reporte.py` implementa S9 completo salvo el ruteo:
 contenido de las cuatro secciones (stock actual, movimientos del período, bajo
@@ -622,7 +671,7 @@ en verde.
 
 ---
 
-### L8 — Alineación con el contrato congelado por la lane de pantallas (2026-12-03)
+### L9 — Alineación con el contrato congelado por la lane de pantallas (2026-12-03)
 
 La lane `feat/lab-fase1-pantallas` ya publicó su cliente (`frontend/src/api/
 insumos.ts`) contra A8 y fijó la forma exacta de los payloads/respuestas. El
