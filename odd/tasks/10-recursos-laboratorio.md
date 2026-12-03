@@ -418,7 +418,7 @@ rediseño.
 |---|---|---|---|---|
 | T1 | Backend catálogos LAB: `categorias-insumos`, `ubicaciones-almacenamiento` y CRUD de `insumos` con baja lógica | S4, S8 | `app/api/v1/inventario.py` (nuevo) + `app/schemas/` + `app/services/` | ✅ (lane backend: `categorias_insumos.py`, `ubicaciones.py`, `insumos.py`) |
 | T2 | Backend de movimientos: ingreso de lote, retiro FEFO, devolución referenciada y trazabilidad con export CSV | S1, S2, S5, S7 | idem | ⏳ |
-| T3 | Backend de alertas y umbrales: `PATCH /insumos/{id}/umbrales` + `GET /insumos/alertas` | S6, S10 | idem | ⏳ |
+| T3 | Backend de alertas y umbrales: `PATCH /insumos/{id}/umbrales` + `GET /insumos/alertas` | S6, S10 | idem | ✅ (lane backend) |
 | T4 | Backend del reporte de inventario: tipo `inventario` en `/reportes` (sale de `TIPOS_PENDIENTES`), persistencia `reporte_inventario` + auditoría, export CSV/PDF | S9 | `app/api/v1/reportes.py` (extensión) | ⏳ |
 | T5 | Pantallas P1/P2: LAB-U01, LAB-U02, LAB-U09, LAB-U12 | S3, S5, S10 | `frontend/src/features/inventario/` | ⏳ |
 | T6 | Pantallas P3: LAB-U04, LAB-U05, LAB-U06, LAB-U07, LAB-U08 | S1, S2, S4, S6, S7 | idem | ⏳ |
@@ -527,3 +527,26 @@ que se vuelve no-op cuando la costura real exista. Módulos a incluir:
 Verificación: `.venv/bin/python -m pytest tests/test_lab_catalogos.py
 tests/test_lab_insumos.py` → 21 passed; `ruff check .` y `ruff format --check .` en
 verde desde `backend/`.
+
+---
+
+### L5 — Backend T3: umbrales y alertas RF-09 (lane backend, 2026-12-03)
+
+Entregado S6 y S10: `PATCH /api/v1/insumos/{id}/umbrales` (valida > 0 con `campo`,
+404 para insumo inexistente, audita `modificar`) y `GET /api/v1/insumos/alertas`
+(lectura para tres roles, `{items,total,limit,offset}`, sin auditoría ni escritura).
+
+Lectura congelada de «dentro de `dias_alerta_vencimiento`» (S10 criterio 1): la
+ventana de vencimiento **no tiene cota inferior** — un lote ya vencido con stock es el
+caso extremo de la misma alerta y viaja con `vencido: true`; ocultarlo dejaría stock
+inutilizable invisible (D2b lo hizo no seleccionable, no invisible). La alerta de
+stock es Σ `lote.cantidad_actual` ≤ `umbral_minimo` e incluye el agotado (un insumo
+sin lotes está bajo su mínimo). Ambas alertas se calculan sólo sobre insumos
+**activos** (postcondición LAB-06: el desactivado no compra ni se dispone). El feed
+ordena vencimientos por urgencia creciente y después stocks por nombre, con paginación
+sobre el feed mezclado. Si el owner prefiere la ventana estrictamente futura
+(`hoy ≤ vencimiento ≤ hoy + días`), es un cambio de una línea en
+`services/alertas.py`.
+
+Verificación: `pytest tests/test_lab_alertas.py` → 9 passed; ruff check/format en
+verde.

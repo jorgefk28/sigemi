@@ -188,6 +188,8 @@ class InsumoUmbralesUpdate(BaseModel):
 class InsumoUmbralesRead(BaseModel):
     """The two thresholds after the update."""
 
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     umbral_minimo: Decimal
     dias_alerta_vencimiento: int
