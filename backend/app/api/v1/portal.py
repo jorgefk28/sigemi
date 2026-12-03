@@ -13,15 +13,31 @@ settings.portal_sesion_minutos}``; it authorizes only the download of
 that one analysis (A5). The failed-attempt lockout is the Redis counter
 of ``app.services.portal_bloqueo`` (A6), counted only when the DNI
 matches an analysis with an emitted OTP.
+
+Level 1 §2.9.3 (cierre) closes the A12 gap: every portal outcome that
+needs an immutable trace now writes one ``auditoria`` row through
+``registrar_auditoria`` — the failed attempt (right DNI, wrong code), the
+successful session opening (``acceder``, the label level 3 gives a
+successful session start) and the report delivery (``consultar``,
+level 3's label for reads and exports). The closed action catalog has no
+failed-attempt value; ``consultar`` is the least misleading label for a
+rejected attempt because it never claims an entry (``acceder``) nor a
+block that did not happen (``bloquear``). ``auditoria.usuario_id`` is
+NOT NULL while the patient is anonymous (ACT-04), so the rows reference
+the validating biochemist — the user the emission chain belongs to —
+and ``direccion_ip`` carries the true origin of the event.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, status
+import uuid
+
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
+from app.api.deps import client_ip
 from app.core.security import (
     InvalidTokenError,
     create_portal_token,
@@ -29,6 +45,7 @@ from app.core.security import (
 )
 from app.db.base import utcnow
 from app.db.session import get_db
+from app.models.access import Profesional
 from app.models.clinical import (
     AnalisisMicologico,
     FichaClinica,
@@ -36,9 +53,11 @@ from app.models.clinical import (
     Otp,
     Paciente,
 )
+from app.models.enums import AccionAuditoria
 from app.schemas.portal import PortalAccesoRequest, PortalInformeResumen, PortalSesion
 from app.services import portal_bloqueo
 from app.services.analisis import informe_descargado, serializar_uno
+from app.services.audit import registrar_auditoria
 from app.services.informes import ErrorDeInforme, leer_informe
 from app.services.otp import LARGO_CODIGO, hash_codigo, marcar_usado
 from app.services.pacientes import ReglaDePaciente, normalizar_dni
@@ -46,6 +65,9 @@ from app.services.pacientes import ReglaDePaciente, normalizar_dni
 router = APIRouter(prefix="/portal", tags=["portal"])
 
 ARCHIVO_PDF = "informe-resultados.pdf"
+MODULO = "portal"
+ENTIDAD = "analisis_micologico"
+ENTIDAD_INFORME = "InformeResultados"
 
 
 def _rechazo(detail: str, campo: str) -> JSONResponse:
@@ -129,11 +151,48 @@ def _buscar_codigo(
     return None, None
 
 
+def _auditar_evento_portal(
+    db: Session,
+    *,
+    analisis: AnalisisMicologico,
+    accion: AccionAuditoria,
+    entidad_afectada: str,
+    entidad_id: uuid.UUID,
+    direccion_ip: str | None,
+) -> None:
+    """Append the immutable row of one anonymous portal event (§2.9.3).
+
+    Level 3 keeps ``auditoria.usuario_id`` NOT NULL ("quién ejecutó la
+    acción auditada") while the portal actor is anonymous (ACT-04): the
+    row references the validating biochemist, the user the emission chain
+    belongs to, and ``direccion_ip`` carries the true origin. Every
+    portal candidate has a validator (an OTP only exists after
+    validation). The caller owns the transaction, exactly as
+    ``registrar_auditoria`` does.
+    """
+    profesional = db.get(Profesional, analisis.profesional_validador_id)
+    registrar_auditoria(
+        db,
+        usuario_id=profesional.usuario_id,
+        modulo=MODULO,
+        accion=accion,
+        entidad_afectada=entidad_afectada,
+        entidad_id=entidad_id,
+        direccion_ip=direccion_ip,
+    )
+
+
 @router.post("/validar", response_model=PortalSesion)
 def validar_acceso(
-    datos: PortalAccesoRequest, db: Session = Depends(get_db)
+    request: Request,
+    datos: PortalAccesoRequest,
+    db: Session = Depends(get_db),
 ) -> PortalSesion | JSONResponse:
-    """Double validation DNI + OTP and the temporary download session (S4)."""
+    """Double validation DNI + OTP and the temporary download session (S4).
+
+    Both outcomes that §2.9.3 needs an immutable trace for write one
+    ``auditoria`` row: the failed attempt and the successful opening.
+    """
     try:
         dni = normalizar_dni(datos.dni)
     except ReglaDePaciente as regla:
@@ -158,6 +217,15 @@ def validar_acceso(
     if objetivo is None:
         # A right DNI with a wrong code counts as a failed attempt.
         portal_bloqueo.registrar_intento_fallido(referencia.id)
+        _auditar_evento_portal(
+            db,
+            analisis=referencia,
+            accion=AccionAuditoria.CONSULTAR,
+            entidad_afectada=ENTIDAD,
+            entidad_id=referencia.id,
+            direccion_ip=client_ip(request),
+        )
+        db.commit()
         return _no_coincide()
 
     if fila.usado:
@@ -166,6 +234,18 @@ def validar_acceso(
         return _expirado()
 
     portal_bloqueo.limpiar_intentos(objetivo.id)
+
+    # §2.9.3: the successful double validation opens the session and
+    # leaves its immutable trace (date, time and IP).
+    _auditar_evento_portal(
+        db,
+        analisis=objetivo,
+        accion=AccionAuditoria.ACCEDER,
+        entidad_afectada=ENTIDAD,
+        entidad_id=objetivo.id,
+        direccion_ip=client_ip(request),
+    )
+    db.commit()
 
     resumen = serializar_uno(db, objetivo)
     return PortalSesion(
@@ -181,14 +261,18 @@ def validar_acceso(
 
 @router.get("/informe/{token}", response_model=None)
 def descargar_informe(
-    token: str, db: Session = Depends(get_db)
+    request: Request,
+    token: str,
+    db: Session = Depends(get_db),
 ) -> Response | JSONResponse:
     """Stream the stored PDF of the session's analysis (UCE-DIAG-05 pasos 7-9).
 
     The file hash is re-verified before delivery: a mismatch answers
     ``500`` and the code is left untouched. A successful delivery
     consumes the OTP (``usado`` + ``fecha_uso``), which stops the
-    automatic rotation and the manual resend.
+    automatic rotation and the manual resend, and writes the immutable
+    ``auditoria`` row of §2.9.3 — date, time and IP of the delivery —
+    committed atomically with that consumption.
     """
     try:
         analisis_id = decode_portal_token(token)
@@ -216,6 +300,16 @@ def descargar_informe(
         )
 
     marcar_usado(db, analisis.id)
+    # §2.9.3 critical legal event: the delivered report with date, time
+    # and IP, in the same transaction as the OTP consumption.
+    _auditar_evento_portal(
+        db,
+        analisis=analisis,
+        accion=AccionAuditoria.CONSULTAR,
+        entidad_afectada=ENTIDAD_INFORME,
+        entidad_id=informe.id,
+        direccion_ip=client_ip(request),
+    )
     db.commit()
 
     return Response(
