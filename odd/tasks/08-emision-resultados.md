@@ -659,3 +659,29 @@ mínimo y no altera reglas ni contratos de respuesta.
 
 Commits: `6b1ccfb` (C1), `62ef37c` (C2), `70a5de8` (C3). Sin push ni merge: queda para el
 integrador.
+
+### L13.1 — Enriquecimiento del C3 tras la segunda corrida del lente resilience (2026-12-03)
+
+Una segunda corrida independiente del lente resilience convergió con la primera y aportó dos
+precisiones sobre C3, ya aplicadas en `157bc9c`:
+
+1. **El caso RED usa glifos clínicos reales**, no sólo comillas y raya: el hallazgo lleva
+   comilla tipográfica, em dash, en dash, `U+2265` (≥) y `U+2022` (bullet), y la obra social
+   un emoji sin equivalente latin-1. La tabla de saneo se extendió con `≥ → ">="`,
+   `≤ → "<="` y `• → "-"`, para que un umbral clínico no quede como carácter de reemplazo;
+   el resto sigue cayendo en `replace` y el render nunca lanza.
+2. **Pin transaccional**: el render ocurre antes del `commit` de `validar`. Si la compilación
+   lanza, la respuesta es `500` y, al cerrar la sesión sin commit (`get_db` sólo hace
+   `close()`), el análisis conserva su estado previo —`terminado`, sin `fecha_validacion` ni
+   validador— y no quedan filas de `informe_resultados` ni de `otp`. Nada queda congelado a
+   medio cerrar y la validación puede reintentarse. Es un pin (verde desde el inicio): falla
+   si alguien mueve el `commit` antes del render.
+
+**Evidencia**: el caso ampliado es RED sin la extensión de la tabla (el stash deja sólo la
+revisión `70a5de8` y la aserción de transliteración falla) y GREEN con ella.
+`.venv/bin/python -m pytest` → **563 passed**, exit 0. `ruff check .` limpio;
+`ruff format --check .` 95 archivos formateados.
+
+Los WARNING adicionales que reportó esa corrida (rotación no atómica, WhatsApp síncrono de
+10 s en el request path, OTP consumido antes de entregar, sin camino de reparación del
+informe) **no son scope de esta lane**: quedan como follow-ups registrados por el integrador.
