@@ -20,7 +20,7 @@ Two level-1 rules have no column behind them and are recorded, not simulated:
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -270,6 +270,42 @@ def validar_asistencia(turno: Turno, ahora: datetime | None = None) -> None:
         raise ReglaDeTurno("Sólo se puede registrar la asistencia de un turno de hoy")
 
 
+def condiciones_turnos(
+    *,
+    desde: date | None = None,
+    hasta: date | None = None,
+    dni: str | None = None,
+    estado: str | None = None,
+) -> list:
+    """The REC-06 paso 4 filters, shared by the listing and its count.
+
+    ``fecha_hora`` is stored in UTC, so the day boundaries are UTC days and
+    the upper bound is exclusive of the next midnight, like the audit listing.
+    """
+    condiciones = []
+    if desde is not None:
+        condiciones.append(
+            Turno.fecha_hora >= datetime.combine(desde, time.min, tzinfo=UTC)
+        )
+    if hasta is not None:
+        condiciones.append(
+            Turno.fecha_hora
+            < datetime.combine(hasta + timedelta(days=1), time.min, tzinfo=UTC)
+        )
+    if dni and dni.strip():
+        condiciones.append(
+            Turno.paciente_id.in_(
+                select(Paciente.id).where(Paciente.dni == limpiar_dni(dni))
+            )
+        )
+    if estado:
+        permitidos = {miembro.value for miembro in TurnoEstado}
+        if estado not in permitidos:
+            raise ReglaDeTurno("El estado del turno no es válido", "estado")
+        condiciones.append(Turno.estado == estado)
+    return condiciones
+
+
 def turnos_en_rango(
     db: Session,
     *,
@@ -279,20 +315,10 @@ def turnos_en_rango(
     estado: str | None = None,
 ) -> list[Turno]:
     """Appointments of a date range, with the REC-06 paso 4 filters."""
-    inicio = datetime.combine(desde, datetime.min.time(), tzinfo=UTC)
-    fin = datetime.combine(hasta + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
-
-    statement = select(Turno).where(Turno.fecha_hora >= inicio, Turno.fecha_hora < fin)
-    if dni and dni.strip():
-        statement = statement.join(Paciente, Paciente.id == Turno.paciente_id).where(
-            Paciente.dni == limpiar_dni(dni)
-        )
-    if estado:
-        permitidos = {estado.value for estado in TurnoEstado}
-        if estado not in permitidos:
-            raise ReglaDeTurno("El estado del turno no es válido", "estado")
-        statement = statement.where(Turno.estado == estado)
-    return list(db.scalars(statement.order_by(Turno.fecha_hora)).all())
+    condiciones = condiciones_turnos(desde=desde, hasta=hasta, dni=dni, estado=estado)
+    return list(
+        db.scalars(select(Turno).where(*condiciones).order_by(Turno.fecha_hora)).all()
+    )
 
 
 def bloqueos_del_rango(db: Session, *, desde: date, hasta: date) -> list[BloqueoAgenda]:
@@ -332,6 +358,7 @@ __all__ = [
     "LIMITE_REPROGRAMACIONES",
     "ReglaDeTurno",
     "bloqueos_del_rango",
+    "condiciones_turnos",
     "crear_turno",
     "datos_incompletos",
     "es_hoy",

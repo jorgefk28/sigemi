@@ -45,7 +45,6 @@ from app.schemas.agenda import (
 from app.services.access import roles_de_usuario
 from app.services.agenda import ReglaDeAgenda, serializar_bloqueo, serializar_periodo
 from app.services.agenda_turnos import (
-    HORARIO_NO_DISPONIBLE,
     ReglaDeTurno,
     bloqueos_del_rango,
     crear_turno,
@@ -464,4 +463,4 @@ def _es_administrador(db: Session, usuario: Usuario) -> bool:
     return "administrador" in set(roles_de_usuario(db, usuario.id))
 
 
-__all__ = ["HORARIO_NO_DISPONIBLE", "router"]
+__all__ = ["router"]
