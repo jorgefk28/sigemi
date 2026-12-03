@@ -476,3 +476,21 @@ Asunciones registradas A1-A10; huecos G1, G2, G4, G5 y G6 (equipos sin UC). Para
 1 se requiere: (1) ratificación de D3 como opción ejecutada y aprobación del inventario de
 pantallas draft, (2) ratificación de G2 (regla de lote duplicado), (3) decisión de G1 (marca
 «Vencido — no utilizable»: derivación o enmienda) y (4) el setting de G5 (integrador).
+
+---
+
+### L3 — Decisiones del owner: fase 1 ACTIVADA (2026-12-03)
+
+El owner revisó y decidió: **D2a** — inventario de pantallas **aprobado** («Draft
+aprobado»): las 12 pantallas de `## Screens` dejan de ser draft y la fase 1 se activa.
+**D2b** — G1 resuelto por **derivación en lectura**: un lote con `fecha_vencimiento`
+pasada no es seleccionable para retiro; sin columna de estado de utilización ni
+migración (si el negocio algún día necesita marcar lotes no vencidos como no
+utilizables, la enmienda de nivel 3 se agrega entonces). **D2c** — G2 ratificado como
+**A2**: número de lote repetido con el mismo vencimiento suma cantidades; con
+vencimiento distinto se rechaza (sumar sobre otro vencimiento mentiría en el cálculo
+FEFO de RF-18).
+
+Con esto las lanes de construcción (backend fase 1 y pantallas) quedan autorizadas.
+G5 (setting de ruta de reportes) es decisión del integrador y se fija en la tarea que
+implemente S9.
