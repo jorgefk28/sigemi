@@ -83,8 +83,12 @@ async function errorFrom(response: Response): Promise<ApiError> {
   return new ApiError(detail, { status: response.status, campo });
 }
 
-/** Send one request and decode the JSON answer, throwing `ApiError` on failure. */
-export async function apiRequest<T>(path: string, options: RequestOptions): Promise<T> {
+/**
+ * Send one request and turn a failure into `ApiError`. Shared by the JSON
+ * decoder below and the binary one, so both surface the same
+ * `{"detail", "campo"}` error shape.
+ */
+async function sendRequest(path: string, options: RequestOptions): Promise<Response> {
   const { method = 'GET', token, body } = options;
 
   const headers: Record<string, string> = {};
@@ -116,6 +120,13 @@ export async function apiRequest<T>(path: string, options: RequestOptions): Prom
     throw await errorFrom(response);
   }
 
+  return response;
+}
+
+/** Send one request and decode the JSON answer, throwing `ApiError` on failure. */
+export async function apiRequest<T>(path: string, options: RequestOptions): Promise<T> {
+  const response = await sendRequest(path, options);
+
   // `204 No Content` carries no body: the backend answers it on a successful
   // write that returns nothing (for example `POST /auth/password`).
   if (response.status === 204) {
@@ -123,4 +134,16 @@ export async function apiRequest<T>(path: string, options: RequestOptions): Prom
   }
 
   return (await response.json()) as T;
+}
+
+/**
+ * Download one binary resource, throwing `ApiError` on failure.
+ *
+ * The public portal fetches its PDF through here instead of a bare link so a
+ * rejected download (an expired session answers `403` with a `detail`) is an
+ * ordinary error the screen can show, not a silent browser failure.
+ */
+export async function apiBlobRequest(path: string, options: RequestOptions): Promise<Blob> {
+  const response = await sendRequest(path, options);
+  return response.blob();
 }

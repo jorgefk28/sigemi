@@ -4,7 +4,16 @@ import { PageShell, Panel, Btn, Banner, Pill, Field, Modal, inputCls, type Tone 
 import { Seg, areaCls } from "./formKit";
 import { estadoRevision, naturalezaDe, REVISION_DIAS, type CondicionMuestra, type Hallazgo, type Ficha } from "./clinica";
 import { ResultadoResumen } from "./CargaResultadosView";
-import { HOY, fmtDate, arToIso, isoToAr, currentUser, logAudit, toast } from "../sigemi/core";
+import { HOY, fmtDate, arToIso, isoToAr, currentUser, logAudit, toast, useRol } from "../sigemi/core";
+import { reenviarOtp, type EntregaInforme } from "../../api/analisis";
+import { loadToken } from "../../session/sessionStore";
+import { mensajeDeError } from "../../data/pacientes";
+
+/**
+ * The detail row plus the optional delivery block of `GET /analisis/{id}`
+ * (feature 08, S3). Absent while the analysis was never validated.
+ */
+export type AnalisisConEntrega = Analisis & { entrega?: EntregaInforme | null };
 
 const HOY_ISO = arToIso(fmtDate(HOY));
 const stamp = () => `${fmtDate(HOY)} ${new Date().toTimeString().slice(0, 5)}`;
@@ -21,7 +30,7 @@ export function DetalleAnalisisView({
   onNavigate,
   onUpdateAnalisis,
 }: {
-  analisis: Analisis;
+  analisis: AnalisisConEntrega;
   onNavigate: (page: string) => void;
   onUpdateAnalisis: (updated: Analisis) => void;
 }) {
@@ -36,7 +45,7 @@ export function DetalleAnalisisView({
   const borrador = a.resultado && !a.resultado.validado;
   const paso = a.estado === "Pendiente" ? 0 : a.estado === "En Proceso" ? (borrador ? 2 : 1) : a.estado === "Terminado y validado" ? 3 : -1;
 
-  const update = (patch: Partial<Analisis>) => onUpdateAnalisis({ ...a, ...patch });
+  const update = (patch: Partial<AnalisisConEntrega>) => onUpdateAnalisis({ ...a, ...patch });
 
   const iniciar = () => {
     update({ estado: "En Proceso" });
@@ -134,6 +143,11 @@ export function DetalleAnalisisView({
             <Panel title="Resultados y diagnóstico"><p className="m-0 text-[12.5px] text-text-secondary">Informe validado antes de la digitalización. Consulte el PDF en Resultados.</p></Panel>
           ) : null}
 
+          {/* Entrega del informe (feature 08, S3): only once it was generated */}
+          {a.entrega && a.entrega.informe_generado && (
+            <EntregaPanel a={a} entrega={a.entrega} onUpdate={update} />
+          )}
+
           {/* Ficha */}
           {a.ficha && <FichaResumen f={a.ficha} />}
 
@@ -229,6 +243,82 @@ export function DetalleAnalisisView({
       )}
     </PageShell>
   );
+}
+
+/* ─── Entrega del informe (feature 08, S3: DIAG-U02, UC-DIAG-12) ─── */
+function EntregaPanel({
+  a,
+  entrega,
+  onUpdate,
+}: {
+  a: AnalisisConEntrega;
+  entrega: EntregaInforme;
+  onUpdate: (p: Partial<AnalisisConEntrega>) => void;
+}) {
+  const rol = useRol();
+  const [enviando, setEnviando] = useState(false);
+
+  // UC-DIAG-12 precondición + UCE-DIAG-04 excepción paso 10: the manual re-send
+  // belongs to bioquímico/administrador on a validated analysis whose report
+  // was not downloaded. Role gating here is presentation only; the backend
+  // keeps enforcing the privilege.
+  const puedeReenviar =
+    (rol === "Bioquímico/Doctor" || rol === "Administrador") &&
+    a.estado === "Terminado y validado" &&
+    !entrega.descargado;
+
+  const reenviar = async () => {
+    if (enviando) return;
+    setEnviando(true);
+    try {
+      const actualizado = await reenviarOtp(loadToken(), a.id);
+      // The answer carries the renewed delivery block; the rest of the row
+      // keeps the shape this screen already renders.
+      onUpdate({ entrega: actualizado.entrega ?? entrega });
+      toast("Se envió un nuevo código al paciente");
+    } catch (error) {
+      // `409`: the report was already downloaded; `400` `campo:"estado"`: not
+      // validated. The backend `detail` is user-facing Spanish, shown verbatim.
+      toast(mensajeDeError(error), "red");
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  return (
+    <Panel title="Entrega del informe">
+      <div className="flex flex-col gap-1.5 text-[12.5px] text-text-primary">
+        <div>
+          PDF generado el <span className="font-mono">{fechaHoraAr(entrega.fecha_generacion)}</span>
+        </div>
+        {entrega.descargado ? (
+          <div className="font-medium text-validado-text">Descargado por el paciente</div>
+        ) : (
+          <div>
+            Código vigente hasta <span className="font-mono">{fechaHoraAr(entrega.otp_expiracion)}</span>
+          </div>
+        )}
+      </div>
+      {puedeReenviar && (
+        <div className="mt-3 border-t border-border-light pt-3">
+          <Btn variant="primary" onClick={reenviar} disabled={enviando}>
+            {enviando ? "Enviando…" : "Reenviar OTP"}
+          </Btn>
+          <p className="mt-1.5 mb-0 text-[11px] text-text-muted">
+            Invalida el código vigente y envía uno nuevo al paciente por WhatsApp (UC-DIAG-12).
+          </p>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/** ISO timestamp → `dd/mm/yyyy HH:MM` (the date alone when it carries no time). */
+function fechaHoraAr(iso: string | null): string {
+  if (!iso) return "—";
+  const [fecha, hora] = iso.slice(0, 16).split("T");
+  const [anio, mes, dia] = fecha.split("-");
+  return hora ? `${dia}/${mes}/${anio} ${hora}` : `${dia}/${mes}/${anio}`;
 }
 
 /* ─── Control periódico de la muestra ─── */

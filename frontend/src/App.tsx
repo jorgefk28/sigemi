@@ -1,8 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './session/auth';
 import { setSesion, ToastHost } from './screens/sigemi/core';
 import { LoginPage } from './screens/LoginPage';
 import { Workspace } from './screens/Workspace';
+import { PortalApp } from './screens/portal/PortalApp';
 import { Btn } from './screens/components/ui';
 
 /**
@@ -11,8 +12,32 @@ import { Btn } from './screens/components/ui';
  * The screen tree belongs to the delivered back-office repository
  * (`odd/tasks/07-frontend-backoffice.md`); this file only decides *who* may see
  * it. Spec S3: nothing renders before the backend confirms the session.
+ *
+ * The anonymous results portal (feature 08, decision A10) lives in the same
+ * deployment under `#/portal`, outside the `AuthProvider`: the patient has no
+ * account (ACT-04), so no session is read or restored while it is on screen.
  */
+
+/** `#/portal` (and any sub-hash of it) is the anonymous public route. */
+function esRutaPortal(): boolean {
+  return window.location.hash.startsWith('#/portal');
+}
+
 export function App() {
+  const [esPortal, setEsPortal] = useState(esRutaPortal);
+
+  // The WhatsApp link opens the SPA directly on the hash, and the staff can
+  // walk back to the back-office without reloading: react to `hashchange`.
+  useEffect(() => {
+    const alCambiarHash = () => setEsPortal(esRutaPortal());
+    window.addEventListener('hashchange', alCambiarHash);
+    return () => window.removeEventListener('hashchange', alCambiarHash);
+  }, []);
+
+  if (esPortal) {
+    return <PortalApp />;
+  }
+
   return (
     <AuthProvider>
       <SessionGate />
