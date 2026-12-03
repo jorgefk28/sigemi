@@ -1,0 +1,16 @@
+{
+  "metadataGeneration": {
+    "title": {
+      "instructions": "Escribe los títulos en español (es-AR), en pocas palabras, sin verbo inicial."
+    },
+    "branchName": {
+      "instructions": "Formato <tipo>/<alcance>-<desc-corta>, con la descripción en español."
+    },
+    "commitMessage": {
+      "instructions": "Conventional Commits; el tipo y el scope en inglés, la descripción en español."
+    },
+    "pullRequest": {
+      "instructions": "Escribe el título y el cuerpo en español."
+    }
+  }
+}
