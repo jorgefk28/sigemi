@@ -465,3 +465,22 @@ alcanzaba la API. Para la prueba en navegador se corrigió `frontend/vite.config
 (cambio sin commit, pendiente de la decisión del owner sobre puerto canónico/proxy: el README
 dice 8000 y el historial ya alternó entre 8000 y 8001). Verificado por el proxy: `POST
 /api/v1/portal/validar` vía `localhost:5173` devuelve la sesión temporal.
+
+### L8 — Aterrizaje en main (2026-12-03, integrador)
+
+Gates observados en el árbol integrado antes del merge: `pytest` suite completa
+exit 0 (incluye 7/7 de `test_rep_reportes.py` tras el fix de membresía del L0),
+`ruff check .` y `ruff format --check .` limpios; frontend `npx tsc --noEmit`,
+`npm run lint`, `npm test` (40/40) y `npm run build` exit 0.
+
+Commits de la rama `feat/diag-emision-resultados` (merge `--no-ff` a `main`):
+
+- T1-T3 (backend informes/OTP/notificaciones/portal): `ce591e0`
+- T4 (frontend portal + entrega): `a81b72e`
+- Estabilización de gates del aterrizaje: `85df4e7` (reportes membresía),
+  `6b8bc8a` (pin VITE_API_BASE_URL), `c131661` (fix CORS_ORIGINS NoDecode)
+
+Decisión de puerto registrada: la API nativa de desarrollo corre en **8001**
+(Portainer ocupa el 8000 de la máquina), documentada en el README (`949b720`);
+el doc de la feature 08 dejaba esa decisión como pendiente y queda resuelta por
+el owner al aprobar este aterrizaje.
