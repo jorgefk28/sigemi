@@ -416,7 +416,7 @@ rediseño.
 
 | ID | Tarea | Specs | Ruta | Estado |
 |---|---|---|---|---|
-| T1 | Backend catálogos LAB: `categorias-insumos`, `ubicaciones-almacenamiento` y CRUD de `insumos` con baja lógica | S4, S8 | `app/api/v1/inventario.py` (nuevo) + `app/schemas/` + `app/services/` | ⏳ |
+| T1 | Backend catálogos LAB: `categorias-insumos`, `ubicaciones-almacenamiento` y CRUD de `insumos` con baja lógica | S4, S8 | `app/api/v1/inventario.py` (nuevo) + `app/schemas/` + `app/services/` | ✅ (lane backend: `categorias_insumos.py`, `ubicaciones.py`, `insumos.py`) |
 | T2 | Backend de movimientos: ingreso de lote, retiro FEFO, devolución referenciada y trazabilidad con export CSV | S1, S2, S5, S7 | idem | ⏳ |
 | T3 | Backend de alertas y umbrales: `PATCH /insumos/{id}/umbrales` + `GET /insumos/alertas` | S6, S10 | idem | ⏳ |
 | T4 | Backend del reporte de inventario: tipo `inventario` en `/reportes` (sale de `TIPOS_PENDIENTES`), persistencia `reporte_inventario` + auditoría, export CSV/PDF | S9 | `app/api/v1/reportes.py` (extensión) | ⏳ |
@@ -494,3 +494,36 @@ FEFO de RF-18).
 Con esto las lanes de construcción (backend fase 1 y pantallas) quedan autorizadas.
 G5 (setting de ruta de reportes) es decisión del integrador y se fija en la tarea que
 implemente S9.
+
+---
+
+### L4 — Backend T1: catálogos LAB y CRUD de insumos (lane backend, 2026-12-03)
+
+Rama `feat/lab-fase1-backend`, base propia `sigemi_labbe` (alembic head, sin migraciones
+nuevas — el esquema nivel 3 ya estaba completo). Entregado S8, S3 y S4: routers nuevos
+`app/api/v1/categorias_insumos.py`, `ubicaciones.py`, `insumos.py` (nombres libres
+autorizados; NO se tocó `catalogos.py` — las categorías de insumos viven en su propio
+módulo con ruta A8), más `app/schemas/insumos.py`, `app/schemas/movimientos.py` (esquemas
+de toda la fase 1), `app/services/insumos.py` y `app/services/alertas.py`.
+
+Decisiones congeladas al implementar (todas derivadas de S3/S4/S8 y D2b, sin reglas
+nuevas): stock siempre derivado en lectura como Σ `lote.cantidad_actual`; el detalle
+(`/insumos/{id}`) expone por lote `vencido`/`seleccionable` derivados en lectura y
+`lote_sugerido` FEFO (RF-18), con los lotes vencidos no seleccionables (D2b);
+`PATCH /insumos/{id}` no acepta `estado` (la baja lógica es la única transición, patrón
+del catálogo clínico, sin reactivación — nivel 1 silente); unicidad de nombre
+case-insensitive en servicio (A5), y referencias FK inexistentes en body → `400` +
+`campo` (precedente `analisis.py`).
+
+Nota para la lane de pantallas: las cantidades viajan como string decimal JSON
+(`"2.50"`, serialización pydantic de `Decimal`/NUMERIC) — sin pérdida de precisión, el
+SPA debe parsearlas.
+
+Costura pendiente del integrador: `router.py` aún no incluye los cuatro módulos LAB;
+los tests los montan transitoriamente con un guard idempotente (`_montar_rutas_lab`)
+que se vuelve no-op cuando la costura real exista. Módulos a incluir:
+`insumos`, `categorias_insumos`, `ubicaciones`, `movimientos`.
+
+Verificación: `.venv/bin/python -m pytest tests/test_lab_catalogos.py
+tests/test_lab_insumos.py` → 21 passed; `ruff check .` y `ruff format --check .` en
+verde desde `backend/`.
