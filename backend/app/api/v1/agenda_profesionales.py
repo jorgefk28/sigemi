@@ -160,8 +160,8 @@ def listar_profesionales(
             ProfesionalRead(
                 id=profesional.id,
                 usuario_id=usuario.id,
-                usuario_nombre=usuario.nombre,
-                usuario_apellido=usuario.apellido,
+                nombre=usuario.nombre,
+                apellido=usuario.apellido,
                 matricula=profesional.matricula,
                 especialidad=profesional.especialidad,
                 estado=profesional.estado,
@@ -180,10 +180,11 @@ def listar_profesionales(
 
 
 @router.get(
-    "/disponibilidades-profesionales", response_model=DisponibilidadProfesionalList
+    "/profesionales/{profesional_id}/disponibilidades",
+    response_model=DisponibilidadProfesionalList,
 )
 def listar_disponibilidades(
-    profesional_id: uuid.UUID | None = None,
+    profesional_id: uuid.UUID,
     estado: str | None = None,
     limit: int = Query(LIMITE_POR_DEFECTO, ge=1),
     offset: int = Query(0, ge=0),
@@ -227,19 +228,20 @@ def listar_disponibilidades(
 
 
 @router.post(
-    "/disponibilidades-profesionales",
+    "/profesionales/{profesional_id}/disponibilidades",
     response_model=DisponibilidadProfesionalRead,
     status_code=status.HTTP_201_CREATED,
 )
 def crear_disponibilidad(
     request: Request,
+    profesional_id: uuid.UUID,
     datos: DisponibilidadProfesionalCreate,
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*ADMIN)),
 ) -> DisponibilidadProfesionalRead | JSONResponse:
     """Declare a professional's weekly availability (UCE-REC-30 paso 8)."""
     try:
-        _resolver_profesional(db, datos.profesional_id)
+        _resolver_profesional(db, profesional_id)
         dia = _validar_dia(datos.dia_semana)
         maximo = _validar_maximo(datos.max_turnos_por_franja)
         _validar_bandas(
@@ -257,7 +259,7 @@ def crear_disponibilidad(
         return _rechazo(regla)
 
     fila = DisponibilidadProfesional(
-        profesional_id=datos.profesional_id,
+        profesional_id=profesional_id,
         dia_semana=dia,
         horario_inicio_manana=datos.horario_inicio_manana,
         horario_fin_manana=datos.horario_fin_manana,
@@ -284,18 +286,19 @@ def crear_disponibilidad(
 
 
 @router.patch(
-    "/disponibilidades-profesionales/{fila_id}",
+    "/profesionales/{profesional_id}/disponibilidades/{fila_id}",
     response_model=DisponibilidadProfesionalRead,
 )
 def actualizar_disponibilidad(
     request: Request,
+    profesional_id: uuid.UUID,
     fila_id: uuid.UUID,
     datos: DisponibilidadProfesionalUpdate,
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*ADMIN)),
 ) -> DisponibilidadProfesionalRead | JSONResponse:
     """Modify a weekly availability row (UCE-REC-30 paso 8)."""
-    fila = _obtener_disponibilidad(db, fila_id)
+    fila = _obtener_disponibilidad(db, profesional_id, fila_id)
     enviados = datos.model_dump(exclude_unset=True)
     if not enviados:
         raise HTTPException(
@@ -352,17 +355,18 @@ def actualizar_disponibilidad(
 
 
 @router.post(
-    "/disponibilidades-profesionales/{fila_id}/baja",
+    "/profesionales/{profesional_id}/disponibilidades/{fila_id}/baja",
     response_model=DisponibilidadProfesionalRead,
 )
 def dar_de_baja_disponibilidad(
     request: Request,
+    profesional_id: uuid.UUID,
     fila_id: uuid.UUID,
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*ADMIN)),
 ) -> DisponibilidadProfesionalRead:
     """Deactivate a weekly availability row logically, audited."""
-    fila = _obtener_disponibilidad(db, fila_id)
+    fila = _obtener_disponibilidad(db, profesional_id, fila_id)
     if fila.estado == EstadoActivo.INACTIVO.value:
         return DisponibilidadProfesionalRead.model_validate(fila)
 
@@ -383,10 +387,10 @@ def dar_de_baja_disponibilidad(
 
 
 def _obtener_disponibilidad(
-    db: Session, fila_id: uuid.UUID
+    db: Session, profesional_id: uuid.UUID, fila_id: uuid.UUID
 ) -> DisponibilidadProfesional:
     fila = db.get(DisponibilidadProfesional, fila_id)
-    if fila is None:
+    if fila is None or fila.profesional_id != profesional_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No se encontró la disponibilidad del profesional",
@@ -399,9 +403,12 @@ def _obtener_disponibilidad(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/ausencias-profesionales", response_model=AusenciaProfesionalList)
+@router.get(
+    "/profesionales/{profesional_id}/ausencias",
+    response_model=AusenciaProfesionalList,
+)
 def listar_ausencias(
-    profesional_id: uuid.UUID | None = None,
+    profesional_id: uuid.UUID,
     estado: str | None = None,
     fecha_desde: date | None = None,
     fecha_hasta: date | None = None,
@@ -412,9 +419,7 @@ def listar_ausencias(
 ) -> AusenciaProfesionalList:
     """List recorded absences (UCE-REC-30 paso 8)."""
     limite = min(limit, LIMITE_MAXIMO)
-    condiciones = []
-    if profesional_id is not None:
-        condiciones.append(AusenciaProfesional.profesional_id == profesional_id)
+    condiciones = [AusenciaProfesional.profesional_id == profesional_id]
     if estado:
         condiciones.append(AusenciaProfesional.estado == estado)
     if fecha_desde is not None:
@@ -446,19 +451,20 @@ def listar_ausencias(
 
 
 @router.post(
-    "/ausencias-profesionales",
+    "/profesionales/{profesional_id}/ausencias",
     response_model=AusenciaProfesionalRead,
     status_code=status.HTTP_201_CREATED,
 )
 def crear_ausencia(
     request: Request,
+    profesional_id: uuid.UUID,
     datos: AusenciaProfesionalCreate,
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*ADMIN)),
 ) -> AusenciaProfesionalRead | JSONResponse:
     """Register a punctual absence (UCE-REC-30 paso 8)."""
     try:
-        _resolver_profesional(db, datos.profesional_id)
+        _resolver_profesional(db, profesional_id)
         validar_rango(
             datos.fecha_inicio, datos.fecha_fin, datos.hora_inicio, datos.hora_fin
         )
@@ -467,7 +473,7 @@ def crear_ausencia(
         return _rechazo(regla)
 
     ausencia = AusenciaProfesional(
-        profesional_id=datos.profesional_id,
+        profesional_id=profesional_id,
         usuario_id=actor.id,
         fecha_inicio=datos.fecha_inicio,
         fecha_fin=datos.fecha_fin,
@@ -499,17 +505,19 @@ def crear_ausencia(
 
 
 @router.patch(
-    "/ausencias-profesionales/{ausencia_id}", response_model=AusenciaProfesionalRead
+    "/profesionales/{profesional_id}/ausencias/{ausencia_id}",
+    response_model=AusenciaProfesionalRead,
 )
 def actualizar_ausencia(
     request: Request,
+    profesional_id: uuid.UUID,
     ausencia_id: uuid.UUID,
     datos: AusenciaProfesionalUpdate,
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*ADMIN)),
 ) -> AusenciaProfesionalRead | JSONResponse:
     """Modify an absence (UCE-REC-30 paso 8)."""
-    ausencia = _obtener_ausencia(db, ausencia_id)
+    ausencia = _obtener_ausencia(db, profesional_id, ausencia_id)
     enviados = datos.model_dump(exclude_unset=True)
     if not enviados:
         raise HTTPException(
@@ -565,17 +573,18 @@ def actualizar_ausencia(
 
 
 @router.post(
-    "/ausencias-profesionales/{ausencia_id}/baja",
+    "/profesionales/{profesional_id}/ausencias/{ausencia_id}/baja",
     response_model=AusenciaProfesionalRead,
 )
 def dar_de_baja_ausencia(
     request: Request,
+    profesional_id: uuid.UUID,
     ausencia_id: uuid.UUID,
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*ADMIN)),
 ) -> AusenciaProfesionalRead:
     """Deactivate an absence logically, audited."""
-    ausencia = _obtener_ausencia(db, ausencia_id)
+    ausencia = _obtener_ausencia(db, profesional_id, ausencia_id)
     if ausencia.estado == EstadoActivo.INACTIVO.value:
         return AusenciaProfesionalRead.model_validate(ausencia)
 
@@ -595,9 +604,11 @@ def dar_de_baja_ausencia(
     return AusenciaProfesionalRead.model_validate(ausencia)
 
 
-def _obtener_ausencia(db: Session, ausencia_id: uuid.UUID) -> AusenciaProfesional:
+def _obtener_ausencia(
+    db: Session, profesional_id: uuid.UUID, ausencia_id: uuid.UUID
+) -> AusenciaProfesional:
     ausencia = db.get(AusenciaProfesional, ausencia_id)
-    if ausencia is None:
+    if ausencia is None or ausencia.profesional_id != profesional_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No se encontró la ausencia del profesional",

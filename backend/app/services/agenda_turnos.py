@@ -37,7 +37,7 @@ from app.schemas.agenda import TurnoRead
 from app.services.agenda import ReglaDeAgenda
 from app.services.agenda_disponibilidad import (
     SinConfiguracionAgenda,
-    calcular_disponibilidad,
+    franjas_del_dia,
 )
 from app.services.pacientes import limpiar_dni
 
@@ -108,9 +108,9 @@ def validar_franja(
         raise ReglaDeTurno("La fecha y hora deben incluir la zona horaria", campo)
 
     try:
-        dia = calcular_disponibilidad(
+        franjas = franjas_del_dia(
             db,
-            fecha=fecha_hora.date(),
+            fecha=fecha_hora.astimezone(UTC).date(),
             profesional_id=profesional_id,
         )
     except SinConfiguracionAgenda:
@@ -118,7 +118,7 @@ def validar_franja(
             "Todavía no hay una configuración de agenda", campo
         ) from None
 
-    for franja in dia.franjas:
+    for franja in franjas:
         if franja.fecha_hora == fecha_hora.astimezone(UTC):
             if not franja.disponible:
                 raise ReglaDeTurno(HORARIO_NO_DISPONIBLE, campo)
@@ -175,6 +175,9 @@ def serializar_turno(db: Session, turno: Turno) -> TurnoRead:
         paciente_dni=paciente.dni if paciente is not None else "",
         paciente_nombre=paciente.nombre if paciente is not None else "",
         paciente_apellido=paciente.apellido if paciente is not None else "",
+        paciente_nivel_registro=(
+            paciente.nivel_registro if paciente is not None else "temprano"
+        ),
         datos_incompletos=datos_incompletos(paciente),
         indicacion_medica_id=turno.indicacion_medica_id,
         tipo_analisis_id=turno.tipo_analisis_id,

@@ -51,7 +51,7 @@ LOGIN_URL = f"{settings.api_v1_prefix}/auth/login"
 CONFIG_URL = f"{settings.api_v1_prefix}/configuracion-agenda"
 TURNOS_URL = f"{settings.api_v1_prefix}/turnos"
 SERIES_URL = f"{settings.api_v1_prefix}/turnos-seriados"
-CALENDARIO_URL = f"{settings.api_v1_prefix}/agenda/calendario"
+CALENDARIO_URL = f"{settings.api_v1_prefix}/agenda"
 AGENDA_TURNOS_URL = f"{settings.api_v1_prefix}/agenda/turnos"
 
 #: 2026-12-21 is a Monday, a habil day of the configuration below.
@@ -185,6 +185,7 @@ def test_alta_manual_crea_confirmado_y_toma_el_telefono_del_paciente(
     assert cuerpo["tipo_analisis_nombre"] == "Cultivo de uñas"
     assert cuerpo["reprogramaciones"] == 0
     assert cuerpo["datos_incompletos"] is True  # sin domicilio ni obra social
+    assert cuerpo["paciente_nivel_registro"] == "completo"
     assert [evento.accion for evento in _auditorias(db, "turno")] == ["crear"]
 
 
@@ -307,16 +308,19 @@ def test_serie_crea_los_turnos_vinculados_y_audita(
         json={
             "paciente_id": str(paciente.id),
             "tipo_analisis_id": str(tipo.id),
-            "fechas_hora": [f"{LUNES}T08:00:00Z", f"{LUNES}T10:00:00Z"],
+            "tomas": [
+                {"fecha_hora": f"{LUNES}T08:00:00Z"},
+                {"fecha_hora": f"{LUNES}T10:00:00Z"},
+            ],
         },
         headers=headers,
     )
 
     assert response.status_code == 201, response.text
     cuerpo = response.json()
-    assert len(cuerpo["items"]) == 2
-    assert {item["serie_id"] for item in cuerpo["items"]} == {cuerpo["serie_id"]}
-    assert all(item["estado"] == "confirmado" for item in cuerpo["items"])
+    assert len(cuerpo["turnos"]) == 2
+    assert {item["serie_id"] for item in cuerpo["turnos"]} == {cuerpo["serie_id"]}
+    assert all(item["estado"] == "confirmado" for item in cuerpo["turnos"])
     assert [evento.accion for evento in _auditorias(db, "turno")] == [
         "crear",
         "crear",
@@ -338,13 +342,16 @@ def test_serie_con_una_franja_ocupada_no_deja_serie_parcial(
         json={
             "paciente_id": str(paciente.id),
             "tipo_analisis_id": str(tipo.id),
-            "fechas_hora": [f"{LUNES}T08:00:00Z", f"{LUNES}T10:00:00Z"],
+            "tomas": [
+                {"fecha_hora": f"{LUNES}T08:00:00Z"},
+                {"fecha_hora": f"{LUNES}T10:00:00Z"},
+            ],
         },
         headers=headers,
     )
 
     assert response.status_code == 400, response.text
-    assert response.json()["campo"] == "fechas_hora"
+    assert response.json()["campo"] == "tomas"
     assert len(list(db.scalars(select(Turno)).all())) == 1  # sólo el previo
 
 
@@ -362,13 +369,13 @@ def test_serie_de_una_sola_toma_rechaza(
         json={
             "paciente_id": str(paciente.id),
             "tipo_analisis_id": str(tipo.id),
-            "fechas_hora": [f"{LUNES}T08:00:00Z"],
+            "tomas": [{"fecha_hora": f"{LUNES}T08:00:00Z"}],
         },
         headers=headers,
     )
 
     assert response.status_code == 400, response.text
-    assert response.json()["campo"] == "fechas_hora"
+    assert response.json()["campo"] == "tomas"
 
 
 def test_cancelar_cambia_el_estado_y_audita(
@@ -379,9 +386,7 @@ def test_cancelar_cambia_el_estado_y_audita(
     paciente = _paciente(db)
     turno = _turno(db, paciente, datetime(2026, 12, 21, 9, 0, tzinfo=UTC))
 
-    response = turnos_client.post(
-        f"{TURNOS_URL}/{turno.id}/cancelar", json={}, headers=headers
-    )
+    response = turnos_client.post(f"{TURNOS_URL}/{turno.id}/cancelar", headers=headers)
 
     assert response.status_code == 200, response.text
     assert response.json()["estado"] == "cancelado"
@@ -399,7 +404,7 @@ def test_cancelar_a_menos_de_24_horas_exige_confirmacion_adicional(
     )
 
     sin_confirmar = turnos_client.post(
-        f"{TURNOS_URL}/{turno.id}/cancelar", json={}, headers=headers
+        f"{TURNOS_URL}/{turno.id}/cancelar", headers=headers
     )
     confirmado = turnos_client.post(
         f"{TURNOS_URL}/{turno.id}/cancelar",
@@ -426,9 +431,7 @@ def test_cancelar_un_turno_ya_cancelado_rechaza(
         estado="cancelado",
     )
 
-    response = turnos_client.post(
-        f"{TURNOS_URL}/{turno.id}/cancelar", json={}, headers=headers
-    )
+    response = turnos_client.post(f"{TURNOS_URL}/{turno.id}/cancelar", headers=headers)
 
     assert response.status_code == 400, response.text
     assert "cancelado" in response.json()["detail"]
@@ -458,11 +461,11 @@ def test_reprogramar_mueve_la_fecha_e_incrementa_el_contador(
     # The original slot is free again (REC-22 paso 9).
     disponibilidad = turnos_client.get(
         f"{settings.api_v1_prefix}/agenda/disponibilidad",
-        params={"fecha": LUNES},
+        params={"desde": LUNES},
         headers=headers,
     ).json()
-    por_hora = {f["hora_inicio"]: f for f in disponibilidad["franjas"]}
-    assert por_hora["09:00:00"]["disponible"] is True
+    por_hora = {f["hora_inicio"]: f for f in disponibilidad["items"]}
+    assert por_hora["09:00"]["disponible"] is True
 
 
 def test_reprogramar_a_una_franja_ocupada_rechaza(
@@ -524,7 +527,7 @@ def test_asistencia_presente_marca_atendido_y_la_hora(
 
     response = turnos_client.post(
         f"{TURNOS_URL}/{turno.id}/asistencia",
-        json={"presente": True},
+        json={"asistencia": "presente"},
         headers=headers,
     )
 
@@ -545,7 +548,10 @@ def test_asistencia_ausente_guarda_el_motivo_opcional(
 
     response = turnos_client.post(
         f"{TURNOS_URL}/{turno.id}/asistencia",
-        json={"presente": False, "motivo": "Avisó que no podía venir"},
+        json={
+            "asistencia": "ausente",
+            "motivo_inasistencia": "Avisó que no podía venir",
+        },
         headers=headers,
     )
 
@@ -570,7 +576,7 @@ def test_asistencia_de_un_turno_ya_marcado_rechaza(
 
     response = turnos_client.post(
         f"{TURNOS_URL}/{turno.id}/asistencia",
-        json={"presente": True},
+        json={"asistencia": "presente"},
         headers=headers,
     )
 
@@ -588,7 +594,7 @@ def test_asistencia_de_otro_dia_rechaza(
 
     response = turnos_client.post(
         f"{TURNOS_URL}/{turno.id}/asistencia",
-        json={"presente": True},
+        json={"asistencia": "presente"},
         headers=headers,
     )
 
@@ -612,7 +618,7 @@ def test_calendario_devuelve_turnos_bloqueos_y_periodos(
 
     assert response.status_code == 200, response.text
     cuerpo = response.json()
-    assert set(cuerpo) == {"desde", "hasta", "turnos", "bloqueos", "periodos"}
+    assert set(cuerpo) == {"turnos", "bloqueos", "periodos"}
     assert len(cuerpo["turnos"]) == 1
     assert cuerpo["turnos"][0]["paciente_dni"] == "30123456"
 
@@ -653,7 +659,7 @@ def test_turnos_son_bioquimico_o_administrador(
     assert turnos_client.get(AGENDA_TURNOS_URL, headers=headers).status_code == 403
     assert (
         turnos_client.post(
-            f"{TURNOS_URL}/{uuid.uuid4()}/cancelar", json={}, headers=headers
+            f"{TURNOS_URL}/{uuid.uuid4()}/cancelar", headers=headers
         ).status_code
         == 403
     )

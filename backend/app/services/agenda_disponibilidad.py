@@ -48,7 +48,10 @@ from app.models.enums import (
     Recurrencia,
     TurnoEstado,
 )
-from app.schemas.agenda import DisponibilidadDiaRead, FranjaDisponible
+from app.schemas.agenda import (
+    DisponibilidadRead,
+    FranjaDisponibilidadRead,
+)
 
 #: ``date.weekday()`` (Monday=0) to the level-3 single-letter code.
 LETRA_POR_DIA = (
@@ -332,26 +335,20 @@ def _bandas_de(
     return bandas
 
 
-def calcular_disponibilidad(
+def franjas_del_dia(
     db: Session,
     *,
     fecha: date,
     profesional_id: uuid.UUID | None = None,
-) -> DisponibilidadDiaRead:
-    """The one availability formula shared by REC-U02, REC-U03 and REC-U04."""
+) -> list[_Franja]:
+    """The formula applied to one day (layers 1-5), before serialization."""
     configuracion = db.scalar(select(ConfiguracionAgenda).limit(1))
     if configuracion is None:
         raise SinConfiguracionAgenda
 
     letra = letra_de(fecha)
     if letra not in configuracion.dias_habiles:
-        return DisponibilidadDiaRead(
-            fecha=fecha,
-            dia_semana=letra,
-            habilitado=False,
-            franjas=[],
-            motivo=MOTIVO_DIA_NO_HABIL,
-        )
+        return []
 
     franjas = _franjas_del_dia(configuracion, fecha)
     _aplicar_periodos(db, franjas, fecha)
@@ -359,29 +356,65 @@ def calcular_disponibilidad(
     _aplicar_turnos(db, franjas, fecha)
     if profesional_id is not None:
         _aplicar_profesional(db, franjas, fecha, profesional_id)
+    return franjas
 
-    return DisponibilidadDiaRead(
-        fecha=fecha,
-        dia_semana=letra,
-        habilitado=True,
-        franjas=[
-            FranjaDisponible(
-                fecha_hora=franja.fecha_hora,
-                hora_inicio=franja.hora_inicio,
-                hora_fin=franja.hora_fin,
-                banda=franja.banda,
-                capacidad=franja.capacidad,
-                reservados=franja.reservados,
-                disponible=franja.disponible,
-                motivo=franja.motivo,
+
+def cupos(franja: _Franja) -> int:
+    """Free parallel capacity of a block; zero when the block is not bookable."""
+    if not franja.disponible:
+        return 0
+    return max(franja.capacidad - franja.reservados, 0)
+
+
+def _hhmm(valor: time) -> str:
+    """``HH:MM``, the shape the grid labels use."""
+    return valor.strftime("%H:%M")
+
+
+def calcular_disponibilidad(
+    db: Session,
+    *,
+    desde: date,
+    hasta: date,
+    profesional_id: uuid.UUID | None = None,
+) -> DisponibilidadRead:
+    """The one availability formula shared by REC-U02, REC-U03 and REC-U04.
+
+    The answer is the flat list of blocks of the range: the three screens show
+    a grid, not a per-day envelope, and ``cupos`` already says whether a block
+    can be picked.
+    """
+    if hasta < desde:
+        raise RangoInvertido
+
+    items: list[FranjaDisponibilidadRead] = []
+    cursor = desde
+    while cursor <= hasta:
+        letra = letra_de(cursor)
+        for franja in franjas_del_dia(db, fecha=cursor, profesional_id=profesional_id):
+            items.append(
+                FranjaDisponibilidadRead(
+                    fecha=cursor,
+                    hora_inicio=_hhmm(franja.hora_inicio),
+                    hora_fin=_hhmm(franja.hora_fin),
+                    cupos=cupos(franja),
+                    disponible=franja.disponible,
+                    motivo=franja.motivo,
+                    dia_semana=letra,
+                )
             )
-            for franja in franjas
-        ],
-        motivo=None,
-    )
+        cursor += timedelta(days=1)
+
+    return DisponibilidadRead(items=items)
 
 
 class SinConfiguracionAgenda(Exception):
     """Raised when the agenda has no configuration row yet."""
 
     detail = "Todavía no hay una configuración de agenda"
+
+
+class RangoInvertido(Exception):
+    """Raised when ``hasta`` precedes ``desde``."""
+
+    detail = "La fecha de fin no puede ser anterior a la de inicio"

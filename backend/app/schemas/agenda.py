@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime, time
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -265,27 +266,28 @@ class BloqueoAgendaList(Paginacion):
     items: list[BloqueoAgendaRead]
 
 
-class FranjaDisponible(BaseModel):
-    """One bookable slot of the shared availability formula (A15)."""
+class FranjaDisponibilidadRead(BaseModel):
+    """One block of the shared availability formula (A15).
 
-    fecha_hora: datetime
-    hora_inicio: time
-    hora_fin: time
-    banda: str
-    capacidad: int
-    reservados: int
-    disponible: bool
-    motivo: str | None
-
-
-class DisponibilidadDiaRead(BaseModel):
-    """The availability of one day, as the three booking screens consume it."""
+    ``cupos`` is the free parallel capacity: zero means the block is not
+    selectable, whatever the reason. ``motivo`` and ``disponible`` are
+    additive so the grid can explain why a block is unavailable without a
+    second request.
+    """
 
     fecha: date
-    dia_semana: str
-    habilitado: bool
-    franjas: list[FranjaDisponible]
+    hora_inicio: str
+    hora_fin: str
+    cupos: int
+    disponible: bool
     motivo: str | None
+    dia_semana: str
+
+
+class DisponibilidadRead(BaseModel):
+    """The availability of a date range, as the booking screens consume it."""
+
+    items: list[FranjaDisponibilidadRead]
 
 
 class ProfesionalRead(BaseModel):
@@ -293,8 +295,8 @@ class ProfesionalRead(BaseModel):
 
     id: uuid.UUID
     usuario_id: uuid.UUID
-    usuario_nombre: str
-    usuario_apellido: str
+    nombre: str
+    apellido: str
     matricula: str
     especialidad: str | None
     estado: str
@@ -321,9 +323,12 @@ class DisponibilidadProfesionalRead(BaseModel):
 
 
 class DisponibilidadProfesionalCreate(BaseModel):
-    """Payload for a new weekly availability row (UCE-REC-30 paso 8)."""
+    """Payload for a new weekly availability row (UCE-REC-30 paso 8).
 
-    profesional_id: uuid.UUID
+    The professional comes from the path (``/profesionales/{id}/...``), so the
+    body never carries it.
+    """
+
     dia_semana: str
     horario_inicio_manana: time | None = None
     horario_fin_manana: time | None = None
@@ -369,9 +374,11 @@ class AusenciaProfesionalRead(BaseModel):
 
 
 class AusenciaProfesionalCreate(BaseModel):
-    """Payload for a new absence (UCE-REC-30 paso 8)."""
+    """Payload for a new absence (UCE-REC-30 paso 8).
 
-    profesional_id: uuid.UUID
+    The professional comes from the path (``/profesionales/{id}/...``).
+    """
+
     fecha_inicio: date
     fecha_fin: date
     hora_inicio: time | None = None
@@ -406,6 +413,7 @@ class TurnoRead(BaseModel):
     paciente_dni: str
     paciente_nombre: str
     paciente_apellido: str
+    paciente_nivel_registro: str
     datos_incompletos: bool
     indicacion_medica_id: uuid.UUID | None
     tipo_analisis_id: uuid.UUID | None
@@ -443,20 +451,26 @@ class TurnoCreate(BaseModel):
     tipo_analisis_id: uuid.UUID
 
 
+class TomaSerie(BaseModel):
+    """One sample of a series: only the slot the user chose (REC-24 paso 5)."""
+
+    fecha_hora: datetime
+
+
 class SerieCreate(BaseModel):
     """Payload of the series booking (UCE-REC-24 pasos 2-6)."""
 
     paciente_id: uuid.UUID | None = None
     dni: str | None = None
     tipo_analisis_id: uuid.UUID
-    fechas_hora: list[datetime]
+    tomas: list[TomaSerie]
 
 
 class SerieRead(BaseModel):
     """The created series: its shared ``serie_id`` and its appointments."""
 
     serie_id: uuid.UUID
-    items: list[TurnoRead]
+    turnos: list[TurnoRead]
 
 
 class CancelarTurno(BaseModel):
@@ -482,20 +496,18 @@ class ReprogramarTurno(BaseModel):
 class AsistenciaTurno(BaseModel):
     """Attendance payload (UCE-REC-15 paso 3 y secuencia Ausente)."""
 
-    presente: bool
-    motivo: str | None = None
+    asistencia: Literal["presente", "ausente"]
+    motivo_inasistencia: str | None = None
 
 
 class CalendarioRead(BaseModel):
     """Everything REC-U01's grid renders for a date range.
 
     A pure ``{items,total,limit,offset}`` envelope cannot carry the blocks and
-    periods that the grid draws next to the appointments, so the calendar has
+    periods that the grid draws next to the appointments, so the window has
     its own bounded shape; the filtered listing keeps the standard envelope.
     """
 
-    desde: date
-    hasta: date
     turnos: list[TurnoRead]
     bloqueos: list[BloqueoAgendaRead]
     periodos: list[PeriodoInhabilitadoRead]

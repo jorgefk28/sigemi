@@ -54,8 +54,10 @@ TIPOS_BLOQUEO_URL = f"{settings.api_v1_prefix}/tipos-bloqueo"
 PERIODOS_URL = f"{settings.api_v1_prefix}/periodos-inhabilitados"
 BLOQUEOS_URL = f"{settings.api_v1_prefix}/bloqueos-agenda"
 PROFESIONALES_URL = f"{settings.api_v1_prefix}/profesionales"
-DISPONIBILIDADES_URL = f"{settings.api_v1_prefix}/disponibilidades-profesionales"
-AUSENCIAS_URL = f"{settings.api_v1_prefix}/ausencias-profesionales"
+DISPONIBILIDADES_URL = (
+    f"{settings.api_v1_prefix}/profesionales/{{profesional_id}}/disponibilidades"
+)
+AUSENCIAS_URL = f"{settings.api_v1_prefix}/profesionales/{{profesional_id}}/ausencias"
 AGENDA_DISPONIBILIDAD_URL = f"{settings.api_v1_prefix}/agenda/disponibilidad"
 
 
@@ -805,6 +807,30 @@ def test_desbloqueo_marca_inactivo_y_audita(
     assert [evento.accion for evento in eventos] == ["bloquear", "modificar"]
 
 
+def test_baja_de_bloqueo_desde_la_configuracion(
+    agenda_client: TestClient, db: Session, usuario_factory
+) -> None:
+    """REC-U10's Bloqueos tab calls the same transition ``baja``."""
+    admin = usuario_factory(roles=("administrador",))
+    headers = _headers(agenda_client, admin.correo_electronico)
+    tipo = _tipo_bloqueo(agenda_client, headers)
+    bloqueo = agenda_client.post(
+        BLOQUEOS_URL,
+        json={
+            "tipo_bloqueo_id": tipo,
+            "fecha_inicio": "2026-12-24",
+            "fecha_fin": "2026-12-24",
+            "motivo": "Nochebuena",
+        },
+        headers=headers,
+    ).json()
+
+    baja = agenda_client.post(f"{BLOQUEOS_URL}/{bloqueo['id']}/baja", headers=headers)
+
+    assert baja.status_code == 200, baja.text
+    assert baja.json()["estado"] == "inactivo"
+
+
 def test_periodos_y_bloqueos_son_solo_administrador(
     agenda_client: TestClient, usuario_factory
 ) -> None:
@@ -876,7 +902,8 @@ def test_profesionales_lista_solo_bioquimicos_con_registro(
     assert fila["id"] == str(profesional.id)
     assert fila["usuario_id"] == str(usuario.id)
     assert fila["matricula"] == "MP-1234"
-    assert fila["usuario_nombre"] == "Test"
+    assert fila["nombre"] == "Test"
+    assert fila["apellido"].startswith("User")
 
 
 def test_disponibilidad_profesional_alta_edicion_y_baja(
@@ -887,9 +914,8 @@ def test_disponibilidad_profesional_alta_edicion_y_baja(
     _, profesional = _profesional(db, usuario_factory)
 
     alta = agenda_client.post(
-        DISPONIBILIDADES_URL,
+        DISPONIBILIDADES_URL.format(profesional_id=profesional.id),
         json={
-            "profesional_id": str(profesional.id),
             "dia_semana": "L",
             "horario_inicio_manana": "09:00",
             "horario_fin_manana": "12:00",
@@ -903,7 +929,8 @@ def test_disponibilidad_profesional_alta_edicion_y_baja(
     assert alta.json()["estado"] == "activo"
 
     edicion = agenda_client.patch(
-        f"{DISPONIBILIDADES_URL}/{alta.json()['id']}",
+        DISPONIBILIDADES_URL.format(profesional_id=profesional.id)
+        + f"/{alta.json()['id']}",
         json={"max_turnos_por_franja": 3},
         headers=headers,
     )
@@ -911,7 +938,9 @@ def test_disponibilidad_profesional_alta_edicion_y_baja(
     assert edicion.json()["max_turnos_por_franja"] == 3
 
     baja = agenda_client.post(
-        f"{DISPONIBILIDADES_URL}/{alta.json()['id']}/baja", headers=headers
+        DISPONIBILIDADES_URL.format(profesional_id=profesional.id)
+        + f"/{alta.json()['id']}/baja",
+        headers=headers,
     )
     assert baja.status_code == 200, baja.text
     assert baja.json()["estado"] == "inactivo"
@@ -924,25 +953,21 @@ def test_disponibilidad_profesional_valida_dia_y_franjas(
     headers = _headers(agenda_client, admin.correo_electronico)
     _, profesional = _profesional(db, usuario_factory)
 
+    url = DISPONIBILIDADES_URL.format(profesional_id=profesional.id)
     base = {
-        "profesional_id": str(profesional.id),
         "dia_semana": "L",
         "horario_inicio_manana": "09:00",
         "horario_fin_manana": "12:00",
         "max_turnos_por_franja": 1,
     }
-    dia = agenda_client.post(
-        DISPONIBILIDADES_URL, json={**base, "dia_semana": "Z"}, headers=headers
-    )
+    dia = agenda_client.post(url, json={**base, "dia_semana": "Z"}, headers=headers)
     franja = agenda_client.post(
-        DISPONIBILIDADES_URL,
+        url,
         json={**base, "horario_inicio_manana": "12:00", "horario_fin_manana": "09:00"},
         headers=headers,
     )
     maximo = agenda_client.post(
-        DISPONIBILIDADES_URL,
-        json={**base, "max_turnos_por_franja": 0},
-        headers=headers,
+        url, json={**base, "max_turnos_por_franja": 0}, headers=headers
     )
 
     assert dia.status_code == 400
@@ -961,10 +986,10 @@ def test_ausencia_profesional_alta_y_baja_sin_escritor_de_reprogramacion(
     headers = _headers(agenda_client, admin.correo_electronico)
     _, profesional = _profesional(db, usuario_factory)
 
+    url = AUSENCIAS_URL.format(profesional_id=profesional.id)
     alta = agenda_client.post(
-        AUSENCIAS_URL,
+        url,
         json={
-            "profesional_id": str(profesional.id),
             "fecha_inicio": "2026-12-21",
             "fecha_fin": "2026-12-31",
             "motivo": "Vacaciones",
@@ -975,9 +1000,7 @@ def test_ausencia_profesional_alta_y_baja_sin_escritor_de_reprogramacion(
     assert alta.json()["reprogramacion_aplicada"] is False
     assert alta.json()["usuario_id"] == str(admin.id)
 
-    baja = agenda_client.post(
-        f"{AUSENCIAS_URL}/{alta.json()['id']}/baja", headers=headers
-    )
+    baja = agenda_client.post(f"{url}/{alta.json()['id']}/baja", headers=headers)
     assert baja.status_code == 200, baja.text
     assert baja.json()["estado"] == "inactivo"
 
@@ -990,9 +1013,8 @@ def test_ausencia_rango_invertido_rechaza(
     _, profesional = _profesional(db, usuario_factory)
 
     response = agenda_client.post(
-        AUSENCIAS_URL,
+        AUSENCIAS_URL.format(profesional_id=profesional.id),
         json={
-            "profesional_id": str(profesional.id),
             "fecha_inicio": "2026-12-31",
             "fecha_fin": "2026-12-21",
             "motivo": "Vacaciones",
@@ -1011,7 +1033,7 @@ def test_disponibilidad_sin_configuracion_responde_400(
 
     response = agenda_client.get(
         AGENDA_DISPONIBILIDAD_URL,
-        params={"fecha": "2026-12-21"},
+        params={"desde": "2026-12-21"},
         headers=_headers(agenda_client, bioquimico.correo_electronico),
     )
 
@@ -1027,18 +1049,19 @@ def test_disponibilidad_genera_las_franjas_de_la_configuracion(
     _configurar(agenda_client, headers)
 
     response = agenda_client.get(
-        AGENDA_DISPONIBILIDAD_URL, params={"fecha": "2026-12-21"}, headers=headers
+        AGENDA_DISPONIBILIDAD_URL, params={"desde": "2026-12-21"}, headers=headers
     )
 
     assert response.status_code == 200, response.text
     cuerpo = response.json()
-    assert cuerpo["habilitado"] is True
-    assert cuerpo["dia_semana"] == "L"
-    # 08:00-12:00 in 30-minute slots, then 14:00-18:00: 8 + 8.
-    assert len(cuerpo["franjas"]) == 16
-    assert cuerpo["franjas"][0]["hora_inicio"] == "08:00:00"
-    assert cuerpo["franjas"][0]["fecha_hora"].startswith("2026-12-21T08:00")
-    assert all(franja["disponible"] for franja in cuerpo["franjas"])
+    assert set(cuerpo) == {"items"}
+    franjas = cuerpo["items"]
+    assert len(franjas) == 16
+    assert franjas[0]["fecha"] == "2026-12-21"
+    assert franjas[0]["hora_inicio"] == "08:00"
+    assert franjas[0]["dia_semana"] == "L"
+    # ``_config_valida`` declares two parallel slots per block.
+    assert all(franja["disponible"] and franja["cupos"] == 2 for franja in franjas)
 
 
 def test_disponibilidad_dia_no_habil_no_genera_franjas(
@@ -1049,14 +1072,12 @@ def test_disponibilidad_dia_no_habil_no_genera_franjas(
     _configurar(agenda_client, headers)
 
     response = agenda_client.get(
-        AGENDA_DISPONIBILIDAD_URL, params={"fecha": "2026-12-20"}, headers=headers
+        AGENDA_DISPONIBILIDAD_URL, params={"desde": "2026-12-20"}, headers=headers
     )
 
     assert response.status_code == 200, response.text
-    assert response.json()["habilitado"] is False
-    assert response.json()["dia_semana"] == "D"
-    assert response.json()["franjas"] == []
-    assert response.json()["motivo"] == "día_no_hábil"
+    # A non-habil day contributes no block to the range.
+    assert response.json()["items"] == []
 
 
 def test_disponibilidad_descuenta_periodos_bloqueos_y_turnos(
@@ -1106,18 +1127,19 @@ def test_disponibilidad_descuenta_periodos_bloqueos_y_turnos(
     db.flush()
 
     cuerpo = agenda_client.get(
-        AGENDA_DISPONIBILIDAD_URL, params={"fecha": "2026-12-21"}, headers=headers
+        AGENDA_DISPONIBILIDAD_URL, params={"desde": "2026-12-21"}, headers=headers
     ).json()
-    por_hora = {franja["hora_inicio"]: franja for franja in cuerpo["franjas"]}
+    por_hora = {franja["hora_inicio"]: franja for franja in cuerpo["items"]}
 
-    assert por_hora["09:00:00"]["disponible"] is False
-    assert por_hora["09:00:00"]["motivo"] == "periodo_inhabilitado"
-    assert por_hora["10:00:00"]["disponible"] is False
-    assert por_hora["10:00:00"]["motivo"] == "bloqueo"
-    assert por_hora["11:00:00"]["disponible"] is False
-    assert por_hora["11:00:00"]["motivo"] == "completo"
-    assert por_hora["11:00:00"]["reservados"] == 1
-    assert por_hora["08:00:00"]["disponible"] is True
+    assert por_hora["09:00"]["disponible"] is False
+    assert por_hora["09:00"]["motivo"] == "periodo_inhabilitado"
+    assert por_hora["10:00"]["disponible"] is False
+    assert por_hora["10:00"]["motivo"] == "bloqueo"
+    assert por_hora["11:00"]["disponible"] is False
+    assert por_hora["11:00"]["motivo"] == "completo"
+    assert por_hora["11:00"]["cupos"] == 0
+    assert por_hora["08:00"]["disponible"] is True
+    assert por_hora["08:00"]["cupos"] == 1
 
 
 def test_disponibilidad_recorta_por_profesional_y_ausencia(
@@ -1129,9 +1151,8 @@ def test_disponibilidad_recorta_por_profesional_y_ausencia(
     _, profesional = _profesional(db, usuario_factory)
 
     agenda_client.post(
-        DISPONIBILIDADES_URL,
+        DISPONIBILIDADES_URL.format(profesional_id=profesional.id),
         json={
-            "profesional_id": str(profesional.id),
             "dia_semana": "L",
             "horario_inicio_manana": "09:00",
             "horario_fin_manana": "10:00",
@@ -1142,18 +1163,17 @@ def test_disponibilidad_recorta_por_profesional_y_ausencia(
 
     recortado = agenda_client.get(
         AGENDA_DISPONIBILIDAD_URL,
-        params={"fecha": "2026-12-21", "profesional_id": str(profesional.id)},
+        params={"desde": "2026-12-21", "profesional_id": str(profesional.id)},
         headers=headers,
     ).json()
-    por_hora = {franja["hora_inicio"]: franja for franja in recortado["franjas"]}
-    assert por_hora["09:00:00"]["disponible"] is True
-    assert por_hora["08:00:00"]["disponible"] is False
-    assert por_hora["08:00:00"]["motivo"] == "fuera_de_disponibilidad_profesional"
+    por_hora = {franja["hora_inicio"]: franja for franja in recortado["items"]}
+    assert por_hora["09:00"]["disponible"] is True
+    assert por_hora["08:00"]["disponible"] is False
+    assert por_hora["08:00"]["motivo"] == "fuera_de_disponibilidad_profesional"
 
     agenda_client.post(
-        AUSENCIAS_URL,
+        AUSENCIAS_URL.format(profesional_id=profesional.id),
         json={
-            "profesional_id": str(profesional.id),
             "fecha_inicio": "2026-12-21",
             "fecha_fin": "2026-12-21",
             "motivo": "Licencia",
@@ -1162,11 +1182,11 @@ def test_disponibilidad_recorta_por_profesional_y_ausencia(
     )
     ausente = agenda_client.get(
         AGENDA_DISPONIBILIDAD_URL,
-        params={"fecha": "2026-12-21", "profesional_id": str(profesional.id)},
+        params={"desde": "2026-12-21", "profesional_id": str(profesional.id)},
         headers=headers,
     ).json()
-    assert all(franja["disponible"] is False for franja in ausente["franjas"])
-    assert {franja["motivo"] for franja in ausente["franjas"]} == {"ausencia"}
+    assert all(franja["disponible"] is False for franja in ausente["items"])
+    assert {franja["motivo"] for franja in ausente["items"]} == {"ausencia"}
 
 
 def test_disponibilidad_es_lectura_para_bioquimico_y_cerrada_a_profesor(
@@ -1179,12 +1199,12 @@ def test_disponibilidad_es_lectura_para_bioquimico_y_cerrada_a_profesor(
 
     lectura = agenda_client.get(
         AGENDA_DISPONIBILIDAD_URL,
-        params={"fecha": "2026-12-21"},
+        params={"desde": "2026-12-21"},
         headers=_headers(agenda_client, bioquimico.correo_electronico),
     )
     cerrada = agenda_client.get(
         AGENDA_DISPONIBILIDAD_URL,
-        params={"fecha": "2026-12-21"},
+        params={"desde": "2026-12-21"},
         headers=_headers(agenda_client, profesor.correo_electronico),
     )
 

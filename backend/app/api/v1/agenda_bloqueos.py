@@ -558,13 +558,20 @@ def actualizar_bloqueo(
 @router.post(
     "/bloqueos-agenda/{bloqueo_id}/desbloquear", response_model=BloqueoAgendaRead
 )
+@router.post("/bloqueos-agenda/{bloqueo_id}/baja", response_model=BloqueoAgendaRead)
 def desbloquear(
     request: Request,
     bloqueo_id: uuid.UUID,
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*ADMIN)),
 ) -> BloqueoAgendaRead:
-    """Unblock a range (UCE-REC-27 pasos 5-8), audited and idempotent."""
+    """Unblock a range, audited and idempotent.
+
+    One transition, two screens: REC-U01 calls it ``desbloquear`` (UCE-REC-27
+    pasos 5-8) and REC-U10's Bloqueos tab calls it ``baja`` (UCE-REC-30
+    postcondición). Level 3 carries the state in ``bloqueo_agenda.estado``, so
+    both names reach the same logical transition.
+    """
     bloqueo = _obtener_bloqueo(db, bloqueo_id)
     if bloqueo.estado == EstadoActivo.INACTIVO.value:
         return serializar_bloqueo(db, bloqueo)

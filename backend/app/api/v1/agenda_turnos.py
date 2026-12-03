@@ -155,14 +155,21 @@ def listar_turnos(
     )
 
 
-@router.get("/agenda/calendario", response_model=CalendarioRead)
+@router.get("/agenda", response_model=CalendarioRead)
 def calendario(
     desde: date,
     hasta: date,
+    dni: str | None = None,
+    estado: str | None = None,
     db: Session = Depends(get_db),
     _actor: Usuario = Depends(require_roles(*ROLES)),
 ) -> CalendarioRead | JSONResponse:
-    """Everything the REC-U01 grid renders for a bounded range."""
+    """Everything the REC-U01 grid renders for a bounded range.
+
+    Not a paged list: the grid draws the appointments together with the blocks
+    and unavailable periods of the window (REC-06 paso 2), so the shape is the
+    window itself and ``GET /agenda/turnos`` keeps the standard envelope.
+    """
     if hasta < desde:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -177,10 +184,13 @@ def calendario(
             ),
         )
 
+    try:
+        turnos = turnos_en_rango(db, desde=desde, hasta=hasta, dni=dni, estado=estado)
+    except ReglaDeAgenda as regla:
+        return _rechazo(regla)
+
     return CalendarioRead(
-        desde=desde,
-        hasta=hasta,
-        turnos=serializar_turnos(db, turnos_en_rango(db, desde=desde, hasta=hasta)),
+        turnos=serializar_turnos(db, turnos),
         bloqueos=[
             serializar_bloqueo(db, fila)
             for fila in bloqueos_del_rango(db, desde=desde, hasta=hasta)
@@ -262,17 +272,23 @@ def crear_serie(
     A single unavailable toma rejects the whole series: no partial serie is
     left behind (excepción del paso 6).
     """
-    if len(datos.fechas_hora) < 2:
+    if len(datos.tomas) < 2:
+        return _rechazo(ReglaDeTurno("Una serie requiere al menos dos tomas", "tomas"))
+
+    fechas_hora = [toma.fecha_hora for toma in datos.tomas]
+    if len(set(fechas_hora)) != len(fechas_hora):
         return _rechazo(
-            ReglaDeTurno("Una serie requiere al menos dos tomas", "fechas_hora")
+            ReglaDeTurno(
+                "La serie no puede tener dos tomas en el mismo horario", "tomas"
+            )
         )
 
     try:
         paciente = resolver_paciente(db, paciente_id=datos.paciente_id, dni=datos.dni)
         resolver_tipo_analisis(db, datos.tipo_analisis_id)
-        for fecha_hora in datos.fechas_hora:
-            validar_futuro(fecha_hora, campo="fechas_hora")
-            validar_franja(db, fecha_hora=fecha_hora, campo="fechas_hora")
+        for fecha_hora in fechas_hora:
+            validar_futuro(fecha_hora, campo="tomas")
+            validar_franja(db, fecha_hora=fecha_hora, campo="tomas")
     except ReglaDeAgenda as regla:
         return _rechazo(regla)
 
@@ -285,7 +301,7 @@ def crear_serie(
             fecha_hora=fecha_hora,
             serie_id=serie_id,
         )
-        for fecha_hora in datos.fechas_hora
+        for fecha_hora in fechas_hora
     ]
 
     for turno in turnos:
@@ -303,7 +319,7 @@ def crear_serie(
             ],
         )
     db.commit()
-    return SerieRead(serie_id=serie_id, items=serializar_turnos(db, turnos))
+    return SerieRead(serie_id=serie_id, turnos=serializar_turnos(db, turnos))
 
 
 # ---------------------------------------------------------------------------
@@ -315,9 +331,9 @@ def crear_serie(
 def cancelar_turno(
     request: Request,
     turno_id: uuid.UUID,
-    datos: CancelarTurno,
     db: Session = Depends(get_db),
     actor: Usuario = Depends(require_roles(*ROLES)),
+    datos: CancelarTurno | None = None,
 ) -> TurnoRead | JSONResponse:
     """Cancel an appointment (UCE-REC-21 pasos 4-10).
 
@@ -331,7 +347,8 @@ def cancelar_turno(
     except ReglaDeAgenda as regla:
         return _rechazo(regla)
 
-    if exige_confirmacion_extra(turno) and not datos.confirmar_fuera_de_plazo:
+    confirmado = datos.confirmar_fuera_de_plazo if datos is not None else False
+    if exige_confirmacion_extra(turno) and not confirmado:
         return _rechazo(
             ReglaDeTurno(
                 "El turno está a menos de 24 horas: confirme la cancelación "
@@ -432,13 +449,13 @@ def registrar_asistencia(
 
     anterior = turno.estado
     cambios: list[tuple[str, str | None, str | None]] = [("estado", anterior, "")]
-    if datos.presente:
+    if datos.asistencia == "presente":
         turno.estado = TurnoEstado.ATENDIDO.value
         turno.fecha_atencion = utcnow()
         cambios.append(("fecha_atencion", None, turno.fecha_atencion.isoformat()))
     else:
         turno.estado = TurnoEstado.NO_ASISTIO.value
-        motivo = (datos.motivo or "").strip() or None
+        motivo = (datos.motivo_inasistencia or "").strip() or None
         turno.motivo_inasistencia = motivo
         if motivo is not None:
             cambios.append(("motivo_inasistencia", None, motivo))
