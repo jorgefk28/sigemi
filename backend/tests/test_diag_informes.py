@@ -374,11 +374,8 @@ def test_el_fallo_de_notificacion_no_invalida_la_validacion(
     assert fila_otp is not None
 
     assert len(tarea.llamadas) == 1
-    assert tarea.llamadas[0][0] == analisis_id
-    codigo = tarea.llamadas[0][1]
-    assert re.fullmatch(r"[A-Z2-9]{8}", codigo)
-    # The retried argument is the same code the OTP row stores as its hash.
-    assert fila_otp.codigo == hashlib.sha256(codigo.encode()).hexdigest()
+    # C1: el reintento se encola con la fila OTP, nunca con el código.
+    assert tarea.llamadas[0] == (analisis_id, str(fila_otp.id))
 
 
 def test_el_codigo_viaja_solo_en_el_mensaje_y_se_guarda_como_hash(
